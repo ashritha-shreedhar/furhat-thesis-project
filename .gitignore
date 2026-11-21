@@ -4,3 +4,8 @@ __pycache__/
 .DS_Store
 experiment_data/
 furhat_folder/experiment_data/
+mediapipe_data/*.csv
+mediapipe_data/*.json
+mediapipe_data/*.txt
+analysis_folder/joined_data/
+analysis_folder/mediapipe_file_summary.csv

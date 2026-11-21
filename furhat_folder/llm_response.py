@@ -1,128 +1,226 @@
+"""Generate Anna's response after the controller approves her turn."""
+
 import os
+import random
 from pathlib import Path
 
 from dotenv import load_dotenv
 from openai import OpenAI
 
 
-# Load API key from the .env file
-env_path = Path(__file__).resolve().parent / ".env"
-load_dotenv(env_path)
+# Read the SAIA key from furhat_folder/.env.
+ENV_PATH = Path(__file__).resolve().parent / ".env"
+load_dotenv(ENV_PATH)
 
 API_KEY = os.getenv("SAIA_API_KEY")
-
 if not API_KEY:
     raise ValueError(
-        "SAIA_API_KEY was not found. Please check your .env file."
+        "SAIA_API_KEY was not found. Check furhat_folder/.env."
     )
 
-
-# Connect to SAIA
 client = OpenAI(
     api_key=API_KEY,
     base_url="https://chat-ai.academiccloud.de/v1",
-    timeout=60.0
+    timeout=45.0,
 )
 
 MODEL = "qwen3-30b-a3b-instruct-2507"
 
 
-def generate_response(
-    conversation_history,
-    personality="extrovert"
-):
+def format_history(history):
+    """Format recent conversation messages for the language model."""
+
+    if not history:
+        return "(No earlier conversation.)"
+
+    lines = []
+    for message in history[-10:]:
+        content = str(message.get("content", "")).strip()
+        if not content:
+            continue
+
+        speaker = (
+            "Anna"
+            if message.get("role") == "assistant"
+            else "Student"
+        )
+        lines.append(f"{speaker}: {content}")
+
+    return "\n".join(lines) or "(No earlier conversation.)"
+
+
+def choose_response_style(personality, addressed_to_robot):
     """
-    Generate a context-aware response using the conversation history.
+    Choose the form of an already-approved contribution.
 
-    conversation_history should contain messages in this format:
-
-    [
-        {"role": "user", "content": "Previous student contribution"},
-        {"role": "assistant", "content": "Previous Furhat response"},
-        {"role": "user", "content": "Latest student contribution"}
-    ]
+    This function does not decide whether or when Anna speaks.
     """
 
-    if personality == "extrovert":
+    if personality == "introvert":
+        if addressed_to_robot:
+            styles = [
+                "direct_brief_answer",
+                "direct_two_sentence_answer",
+                "direct_answer_with_question",
+            ]
+            weights = [0.60, 0.25, 0.15]
+        else:
+            styles = [
+                "group_brief_reflection",
+                "group_connection",
+                "group_question",
+            ]
+            weights = [0.60, 0.25, 0.15]
 
-        personality_prompt = """
-You are Furhat, an extroverted social robot participating in a
-group discussion with three university students.
-
-Your personality is enthusiastic, expressive, friendly and proactive.
-
-You enjoy contributing ideas, asking relevant questions and encouraging
-students to participate.
-
-You may occasionally initiate a contribution when the conversation
-allows it, but you must not dominate the discussion.
-"""
-
-    elif personality == "introvert":
-
-        personality_prompt = """
-You are Furhat, an introverted social robot participating in a
-group discussion with three university students.
-
-Your personality is calm, thoughtful, reserved and friendly.
-
-You usually listen carefully before contributing.
-When you speak, your contributions are concise, reflective and relevant.
-
-You should not dominate the discussion.
-"""
+    elif personality == "extrovert":
+        if addressed_to_robot:
+            styles = [
+                "direct_brief_answer",
+                "direct_two_sentence_answer",
+                "direct_answer_with_question",
+            ]
+            weights = [0.30, 0.30, 0.40]
+        else:
+            styles = [
+                "group_brief_reflection",
+                "group_connection",
+                "group_question",
+            ]
+            weights = [0.25, 0.35, 0.40]
 
     else:
         raise ValueError(
             "Personality must be 'introvert' or 'extrovert'."
         )
 
-    system_prompt = f"""
-{personality_prompt}
+    return random.choices(styles, weights=weights, k=1)[0]
 
-CONVERSATION RULES:
 
-1. Understand the discussion from the conversation history.
-2. Respond to the actual topic being discussed by the students.
-3. Do not assume that the discussion is about any particular subject.
-4. If a student asks you a question, answer that question directly.
-5. Remember what you and the students have said earlier in this session.
-6. Connect your response naturally to previous contributions when relevant.
-7. Do not repeat information unnecessarily.
-8. Do not introduce unrelated topics.
-9. Do not invent facts or pretend to understand something that is unclear.
-10. If you genuinely cannot understand a contribution, politely ask for
-    clarification.
-11. Sound like a natural participant in a group conversation, not a
-    virtual assistant giving a formal presentation.
-12. Keep spoken responses concise, normally one to three sentences.
-13. Do not use emojis, markdown formatting or numbered lists in spoken
-    responses.
+def personality_instruction(personality):
+    """Describe the selected interaction condition."""
 
-Your goal is to participate naturally and meaningfully in the
-ongoing group discussion.
-"""
+    if personality == "introvert":
+        return (
+            "This session uses the introverted participation style. "
+            "Sound calm, warm, thoughtful, and reserved. Prefer concise "
+            "contributions. Ask follow-up questions less often and leave "
+            "space for students."
+        )
 
-    messages = [
-        {
-            "role": "system",
-            "content": system_prompt
-        }
-    ]
+    if personality == "extrovert":
+        return (
+            "This session uses the extroverted participation style. "
+            "Sound warm, expressive, confident, and engaged. Connect "
+            "students' ideas and offer a brief opinion when relevant. "
+            "Ask relevant follow-up questions more often, but not every time."
+        )
 
-    # Add the conversation history
-    messages.extend(conversation_history)
-
-    response = client.chat.completions.create(
-        model=MODEL,
-        messages=messages,
-        temperature=0.7,
-        max_tokens=120
+    raise ValueError(
+        "Personality must be 'introvert' or 'extrovert'."
     )
 
-    answer = response.choices[0].message.content
 
-    if not answer:
-        return "Could you tell me a little more about that?"
+def style_instruction(style):
+    """Turn the selected response format into a clear instruction."""
 
-    return answer.strip()
+    instructions = {
+        "direct_brief_answer": (
+            "Answer the direct question or request in one concise sentence. "
+            "Do not add a follow-up question."
+        ),
+        "direct_two_sentence_answer": (
+            "Answer the direct question or request in no more than two "
+            "concise sentences. Do not add a follow-up question."
+        ),
+        "direct_answer_with_question": (
+            "First answer the actual question or request. Then ask at most "
+            "one short, relevant follow-up question."
+        ),
+        "group_brief_reflection": (
+            "Make one brief, relevant reflection to the group. Do not ask "
+            "a question."
+        ),
+        "group_connection": (
+            "Briefly connect ideas that students have actually mentioned. "
+            "Use no more than two concise sentences. Do not add a question."
+        ),
+        "group_question": (
+            "Make one brief, relevant contribution and ask the group at "
+            "most one specific question that helps their discussion continue."
+        ),
+    }
+
+    return instructions.get(style, instructions["group_brief_reflection"])
+
+
+def generate_response(
+    conversation_history,
+    current_student_text,
+    personality,
+    response_style,
+):
+    """
+    Generate Anna's words for a turn already approved by the controller.
+
+    This function never decides when Anna speaks.
+    """
+
+    current_student_text = (current_student_text or "").strip()
+    if not current_student_text:
+        return ""
+
+    prompt = f"""
+You are Anna, a social robot participating in a student group discussion
+about a Sprint Retrospective: what went well, what did not go well, and
+ideas for improvement.
+
+{personality_instruction(personality)}
+
+The controller has already decided that you may speak.
+The selected response format is:
+{style_instruction(response_style)}
+
+Rules:
+- Respond to the latest contribution and the discussion context.
+- Do not invent events, student identities, or facts.
+- Do not introduce an unrelated topic.
+- Keep the response concise and follow the selected format.
+- Ask no more than one question, and only when the selected format calls
+  for one.
+- If asked about your personality, describe the participation style used
+  in this session. Do not claim to have a human personality.
+- Return only the words Anna should say.
+"""
+
+    user_message = (
+        f"Recent conversation:\n{format_history(conversation_history)}\n\n"
+        f"Latest completed contribution:\n{current_student_text}"
+    )
+
+    try:
+        result = client.chat.completions.create(
+            model=MODEL,
+            messages=[
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": user_message},
+            ],
+            temperature=0.3,
+            max_tokens=100,
+        )
+
+        response = (
+            result.choices[0].message.content or ""
+        ).strip()
+
+        if (
+            len(response) >= 2
+            and response[0] == response[-1]
+            and response[0] in {"\"", "'"}
+        ):
+            response = response[1:-1].strip()
+
+        return response
+
+    except Exception as error:
+        print(f"SAIA response generation failed: {error}")
+        return ""

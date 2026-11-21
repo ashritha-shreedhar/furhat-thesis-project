@@ -3,7 +3,7 @@ Turn-Taking Controller for the Furhat Thesis Experiment
 
 Purpose:
 --------
-This controller determines WHEN Furhat should speak during a
+This controller determines WHEN Anna should speak during a
 conversation involving three human participants and the robot.
 
 Two interaction conditions are implemented:
@@ -24,9 +24,10 @@ IMPORTANT:
 ----------
 Both conditions share the same direct-address rule.
 
-If a participant explicitly addresses Furhat and asks it a
-question or requests assistance, Furhat responds regardless
-of its normal speaking probability or cooldown.
+Anna responds to a clear question or request directed to her.
+A participant can say Anna's name, but does not have to.
+Examples include "Anna, what do you think?" and
+"Why don't you speak?"
 
 The controller does NOT identify human emotions, vocal tone,
 or individual speakers. It uses the transcribed text and
@@ -102,19 +103,19 @@ class TurnTakingController:
         # Tracks whether a human is currently speaking.
         self.human_is_speaking = False
 
-        # Tracks whether Furhat is currently speaking.
+        # Tracks whether Anna is currently speaking.
         self.robot_is_speaking = False
 
         # Stores the time when a human turn ended.
         self.pending_turn_completion_time = None
 
-        # Counts completed human turns since Furhat last spoke.
+        # Counts completed human turns since Anna last spoke.
         self.human_turns_since_last_robot_turn = 0
 
         # Store the experiment start time.
         self.experiment_start_time = time.time()
 
-        # Store the last time Furhat finished speaking.
+        # Store the last time Anna finished speaking.
         self.last_robot_spoken_time = self.experiment_start_time
 
         # Current speaking probability.
@@ -135,25 +136,30 @@ class TurnTakingController:
         print(f"Cooldown: {self.minimum_cooldown_time}s")
         print(f"Hard ceiling: {self.hard_ceiling}s")
         print("Direct-address override: ENABLED")
+        print("Robot name for direct address: Anna")
+        print("Name is optional for clear direct requests.")
         print("================================\n")
 
     # =====================================================
-    # 4. DETECT WHETHER A PARTICIPANT ADDRESSES FURHAT
+    # 4. DETECT WHETHER A PARTICIPANT ADDRESSES ANNA
     # =====================================================
 
     def is_directly_addressed(self, text):
 
         """
-        Checks whether the participant explicitly mentions
-        Furhat and asks it a question or makes a request.
+        Detects a clear question or request directed to Anna.
+
+        Saying Anna's name is optional.
 
         Examples:
-            "Furhat, what do you think?"
-            "Can you explain this, Furhat?"
-            "Furhat, can you help us?"
+            "Anna, what do you think?"
+            "What do you think?"
+            "Why don't you speak?"
+            "Can you explain this?"
+            "Anna, can you help us?"
 
-        Speech recognition may transcribe Furhat's name
-        differently, so a few common variations are included.
+        The speech recogniser may transcribe Anna as "Ana",
+        so both spellings are checked.
 
         This is text-based detection, NOT voice-tone detection.
         """
@@ -163,13 +169,10 @@ class TurnTakingController:
 
         text = text.lower().strip()
 
-        # Common transcription variations of the robot's name.
+        # Common spellings the speech recogniser may return.
         name_patterns = [
-            r"\bfurhat\b",
-            r"\bfur\s+hat\b",
-            r"\bfor\s+heart\b",
-            r"\bfur\s+hut\b",
-            r"\bforhat\b"
+            r"\banna\b",
+            r"\bana\b"
         ]
 
         name_detected = any(
@@ -177,12 +180,8 @@ class TurnTakingController:
             for pattern in name_patterns
         )
 
-        # If Furhat's name is not detected, there is no
-        # direct-address override.
-        if not name_detected:
-            return False
-
-        # Words and phrases indicating a question or request.
+        # Phrases that indicate a question or request.
+        # These are used when Anna's name was spoken.
         request_patterns = [
 
             r"\bwhat do you think\b",
@@ -205,7 +204,11 @@ class TurnTakingController:
             r"\bany idea\b",
             r"\bwhat is your\b",
             r"\bhow would you\b",
-            r"\bwhat about you\b"
+            r"\bwhat about you\b",
+
+            r"\bwhy don['’]?t you\b",
+            r"\banswer us\b",
+            r"\bshare your thoughts\b"
         ]
 
         request_detected = any(
@@ -213,12 +216,60 @@ class TurnTakingController:
             for pattern in request_patterns
         )
 
-        # Both the robot's name and a request must be detected.
-        if name_detected and request_detected:
+        # If Anna's name is present, a request phrase must
+        # also be present to activate the direct-address rule.
+        named_request = name_detected and request_detected
+
+        # When Anna's name is not spoken, look for wording
+        # that can still clearly function as a direct request.
+        # A few broad phrases (such as "can you") may also occur
+        # between students, so check the ASR transcript when testing.
+        no_name_request_patterns = [
+
+            r"\bwhat do you think\b",
+            r"\bwhat do you say\b",
+            r"\bdo you think\b",
+            r"\bdo you have\b",
+
+            r"\bcan you\b",
+            r"\bcould you\b",
+            r"\bwould you\b",
+            r"\bwill you\b",
+
+            r"\bexplain\b",
+            r"\bsuggest\b",
+            r"\bhelp us\b",
+            r"\btell us\b",
+
+            r"\byour opinion\b",
+            r"\bany idea\b",
+            r"\bwhat is your\b",
+            r"\bhow would you\b",
+            r"\bwhat about you\b",
+
+            r"\bwhy don['’]?t you\b",
+            r"\banswer us\b",
+            r"\bshare your thoughts\b"
+        ]
+
+        unnamed_request = any(
+            re.search(pattern, text)
+            for pattern in no_name_request_patterns
+        )
+
+        # A request is treated as directed to Anna if either:
+        #   1. Anna's name and a request phrase are detected; or
+        #   2. A direct-request phrase is detected without her name.
+        if named_request or unnamed_request:
 
             print("\n================================")
             print("DIRECT ADDRESS DETECTED!")
-            print("Furhat has been explicitly addressed.")
+
+            if name_detected:
+                print("Anna's name and a request were detected.")
+            else:
+                print("A direct request was detected without her name.")
+
             print("Overriding normal turn-taking rules.")
             print("================================\n")
 
@@ -293,7 +344,7 @@ class TurnTakingController:
             self.pending_turn_completion_time = None
 
     # =====================================================
-    # 7. DECIDE WHETHER FURHAT SHOULD SPEAK
+    # 7. DECIDE WHETHER ANNA SHOULD SPEAK
     # =====================================================
 
     def should_robot_speak(self, student_text=""):
@@ -302,13 +353,14 @@ class TurnTakingController:
         Main decision-making function.
 
         Returns:
-            True  -> Furhat should speak.
-            False -> Furhat should continue listening.
+            True  -> Anna should speak.
+            False -> Anna should continue listening.
 
         Decision priority:
 
         1. Never interrupt ongoing speech.
-        2. Respond to direct questions addressed to Furhat.
+        2. Respond to clear direct requests, with or without
+           Anna's name.
         3. Check the minimum required human turns.
         4. Check the hard ceiling.
         5. Check cooldown.
@@ -339,7 +391,7 @@ class TurnTakingController:
         # -------------------------------------------------
 
         # This rule applies equally to both personalities.
-        # A direct question overrides the normal thresholds.
+        # A clear direct request overrides the normal thresholds.
 
         if self.is_directly_addressed(student_text):
 
@@ -370,7 +422,7 @@ class TurnTakingController:
 
             return False
 
-        # Calculate the time since Furhat last spoke.
+        # Calculate the time since Anna last spoke.
         time_since_robot = (
             current_time - self.last_robot_spoken_time
         )
@@ -379,7 +431,7 @@ class TurnTakingController:
         # PRIORITY 4: HARD CEILING
         # -------------------------------------------------
 
-        # If the maximum waiting time has passed, Furhat
+        # If the maximum waiting time has passed, Anna
         # speaks at the next eligible decision opportunity.
 
         if time_since_robot >= self.hard_ceiling:
@@ -460,7 +512,7 @@ class TurnTakingController:
             return False
 
     # =====================================================
-    # 8. RECORD WHEN FURHAT STARTS SPEAKING
+    # 8. RECORD WHEN ANNA STARTS SPEAKING
     # =====================================================
 
     def robot_started_speaking(self):
@@ -473,13 +525,13 @@ class TurnTakingController:
         )
 
     # =====================================================
-    # 9. RESET CONTROLLER AFTER FURHAT FINISHES SPEAKING
+    # 9. RESET CONTROLLER AFTER ANNA FINISHES SPEAKING
     # =====================================================
 
     def robot_finished_speaking(self):
 
         """
-        Called after Furhat finishes its spoken contribution.
+        Called after Anna finishes her spoken contribution.
 
         The speaking probability returns to its initial value.
         The human-turn counter is reset.

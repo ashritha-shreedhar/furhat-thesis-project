@@ -1,275 +1,214 @@
 """
-=========================================================
-FURHAT THESIS - MAIN EXPERIMENT SCRIPT
-=========================================================
+Furhat thesis conversation runtime.
 
-Purpose:
---------
+Flow:
+1. Furhat listens and records recognized human speech.
+2. A speech-end event starts a short floor check. New speech resets it.
+3. Obvious unfinished transcript endings receive a little extra time.
+4. A clear request naming Anna can override the normal controller rules.
+5. Otherwise, the existing controller decides whether Anna contributes.
+6. The LLM generates words only after the controller approves speaking.
 
-This script connects Furhat to the Python turn-taking
-controller and the SAIA language model.
-
-The system performs the following tasks:
-
-1. Connects to Furhat through the Realtime API.
-2. Listens to student contributions.
-3. Receives speech transcription events.
-4. Collects student contributions.
-5. Sends conversation history to SAIA when Furhat
-   is allowed to speak.
-6. Uses the turn-taking controller to decide WHEN
-   Furhat should participate.
-7. Sends the generated response to Furhat.
-8. Records human and robot turns in a CSV file.
-
-Experimental conditions:
-
-    PERSONA = "introvert"
-
-    PERSONA = "extrovert"
-
-The same SAIA response-generation function is used
-for both conditions.
-=========================================================
+The controller.py file is not changed by this script.
 """
 
-
-# =====================================================
-# 1. IMPORT REQUIRED LIBRARIES
-# =====================================================
-
 import asyncio
-import sys
 import csv
-
-from pathlib import Path
+import re
+import sys
 from datetime import datetime
+from pathlib import Path
 
 from furhat_realtime_api import AsyncFurhatClient, Events
 
-# SAIA response-generation function.
-from llm_response import generate_response
+from llm_response import (
+    choose_response_style,
+    generate_response,
+)
 
 
-# =====================================================
-# 2. IMPORT TURN-TAKING CONTROLLER
-# =====================================================
+# ============================================================
+# Import the existing controller
+# ============================================================
 
-# Locate the folder containing controller.py.
-# The controller is stored separately from this main file.
-
-controller_folder = (
+CONTROLLER_FOLDER = (
     Path(__file__).resolve().parent.parent
     / "controller_folder"
 )
+sys.path.insert(0, str(CONTROLLER_FOLDER))
 
-# Add the controller folder to Python's import path.
-sys.path.append(str(controller_folder))
-
-# Import the controller class.
 from controller import TurnTakingController
 
 
-# =====================================================
-# 3. EXPERIMENT CONFIGURATION
-# =====================================================
+# ============================================================
+# Session settings
+# ============================================================
 
-# Select the experimental condition.
+PERSONA = "introvert"       # Set to "extrovert" for that condition.
+FURHAT_HOST = "localhost"   # Use the robot IP for the physical robot.
 
-PERSONA = "extrovert"
+# Furhat waits for this much silence before reporting speech end.
+# This protects ordinary 1–2 second thinking pauses.
+END_SPEECH_TIMEOUT = 2.5
 
-# Use "extrovert" when testing the extrovert condition.
+# Additional floor check after Furhat reports speech end.
+# A new speech onset resets this timer.
+FLOOR_CLEAR_SECONDS = 1.0
 
-# -----------------------------------------------------
-# SPEECH DETECTION SETTINGS
-# -----------------------------------------------------
-
-# Time of silence required by the Realtime API to
-# consider a human speech segment finished.
-
-END_SPEECH_TIMEOUT = 3.0
-
-# How long Furhat listens when nobody starts speaking.
-
-NO_SPEECH_TIMEOUT = 8.0
-
-# Maximum time to wait for Furhat to finish speaking.
+# Extra patience for a transcript ending in an obviously unfinished phrase.
+INCOMPLETE_EXTRA_WAIT = 1.5
 
 ROBOT_SPEECH_TIMEOUT = 45.0
 
 
-# =====================================================
-# 4. TIMESTAMP FUNCTION
-# =====================================================
+# ============================================================
+# Helpers
+# ============================================================
 
-def get_timestamp():
-
-    """
-    Returns the current local timestamp.
-
-    The timestamp includes timezone information and
-    milliseconds.
-
-    This is used for CSV experiment logging.
-    """
+def timestamp_now():
+    """Return local time with timezone and milliseconds."""
 
     return datetime.now().astimezone().isoformat(
         timespec="milliseconds"
     )
 
 
-# =====================================================
-# 5. MAIN ASYNCHRONOUS FUNCTION
-# =====================================================
+def has_anna_name(text):
+    """Recognize Anna and a common speech-recognition variant, Ana."""
+
+    return bool(
+        re.search(r"\b(?:anna|ana)\b", text or "", re.IGNORECASE)
+    )
+
+
+def transcript_looks_incomplete(text):
+    """
+    Catch a few obvious unfinished endings.
+
+    Furhat ASR often omits punctuation. This check is a safety heuristic,
+    not a perfect sentence-completion model.
+    """
+
+    words = re.findall(r"[a-z']+", (text or "").lower())
+
+    if len(words) < 3:
+        return True
+
+    unfinished_last_words = {
+        "a", "an", "the",
+        "and", "but", "because", "so",
+        "if", "when", "while",
+        "to", "for", "of", "with", "about",
+        "that", "which", "who",
+        "is", "are", "was", "were",
+        "can", "could", "would", "should", "will",
+        "do", "does", "did",
+        "have", "has", "had",
+    }
+
+    if words[-1] in unfinished_last_words:
+        return True
+
+    last_two_words = " ".join(words[-2:])
+    unfinished_phrases = {
+        "i think",
+        "we think",
+        "i would",
+        "we would",
+        "i want",
+        "we want",
+        "there is",
+        "there are",
+    }
+
+    return last_two_words in unfinished_phrases
+
+
+def combine_segments(segments):
+    """Join recognized segments since the last controller decision."""
+
+    return " ".join(
+        segment["text"].strip()
+        for segment in segments
+        if segment.get("text", "").strip()
+    ).strip()
+
+
+# ============================================================
+# Main program
+# ============================================================
 
 async def main():
+    persona = PERSONA.lower().strip()
 
-    """
-    Main experiment function.
+    if persona not in {"introvert", "extrovert"}:
+        raise ValueError(
+            "PERSONA must be 'introvert' or 'extrovert'."
+        )
 
-    This function manages the complete conversation
-    between the participants and Furhat.
-    """
-
-    # Store the selected personality.
-    persona = PERSONA
-
-    # =================================================
-    # 5.1 INITIALISE TURN-TAKING CONTROLLER
-    # =================================================
-
+    # Keep using the existing controller and its current parameters.
     controller = TurnTakingController(persona)
 
     print("\n========================================")
-    print(f"Starting {persona.upper()} FURHAT")
+    print(f"Starting {persona.upper()} Anna")
     print("========================================")
+    print(f"Furhat host: {FURHAT_HOST}")
+    print(f"Speech-end timeout: {END_SPEECH_TIMEOUT:.1f}s")
+    print(f"Additional floor check: {FLOOR_CLEAR_SECONDS:.1f}s")
+    print(f"Extra wait for unfinished text: {INCOMPLETE_EXTRA_WAIT:.1f}s")
+    print("Named requests and controller-approved contributions are enabled.")
+    print("The LLM does not decide when Anna speaks.")
 
-    print(
-        f"End speech timeout: "
-        f"{END_SPEECH_TIMEOUT} seconds"
-    )
+    # Keep the existing experiment_data folder and CSV-style structure.
+    project_folder = Path(__file__).resolve().parent.parent
+    data_folder = project_folder / "experiment_data"
+    data_folder.mkdir(parents=True, exist_ok=True)
 
-    # =================================================
-    # 5.2 CREATE EXPERIMENT DATA FOLDER
-    # =================================================
+    session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    csv_path = data_folder / f"{persona}_session_{session_id}.csv"
 
-    # The CSV files will be stored in:
-    #
-    # furhat_folder/
-    #     experiment_data/
-    #
-    # Each session receives a separate CSV file.
-
-    data_folder = (
-        Path(__file__).resolve().parent.parent
-        / "experiment_data"
-    )
-
-    data_folder.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    # Generate a timestamp for the session filename.
-    session_time = datetime.now().strftime(
-        "%Y%m%d_%H%M%S"
-    )
-
-    csv_file = data_folder / (
-        f"{persona}_session_{session_time}.csv"
-    )
-
-    # -------------------------------------------------
-    # CSV COLUMN DEFINITIONS
-    # -------------------------------------------------
-
-    csv_columns = [
-
+    columns = [
         "turn_number",
-
         "start_time",
-
         "end_time",
-
         "duration_seconds",
-
         "speaker_type",
-
         "speaker_id",
-
         "transcript",
-
         "language",
-
-        "condition"
-
+        "condition",
     ]
 
-    # Open the CSV file.
-    csv_output = open(
-        csv_file,
-        mode="w",
+    csv_output = csv_path.open(
+        "w",
         newline="",
-        encoding="utf-8"
+        encoding="utf-8",
     )
-
-    # Create CSV writer.
     csv_writer = csv.DictWriter(
         csv_output,
-        fieldnames=csv_columns
+        fieldnames=columns,
     )
-
-    # Write column headings.
     csv_writer.writeheader()
-
-    # Save the header immediately.
     csv_output.flush()
 
-    print("\nExperiment data will be saved to:")
-    print(csv_file)
+    print(f"\nConversation data will be saved to:\n{csv_path}")
 
-    # =================================================
-    # 5.3 INITIALISE CONVERSATION VARIABLES
-    # =================================================
-
-    # Total number of recorded human and robot turns.
     turn_number = 0
-
-    # Timestamp when a human starts speaking.
-    human_speech_start_time = None
-
-    # Timestamp when Furhat starts speaking.
-    robot_speech_start_time = None
-
-    # Stores speech segments collected during a listening
-    # session. They are combined into one contribution.
-    pending_student_segments = []
-
-    # Stores the conversation context for SAIA.
-    #
-    # Example:
-    # [
-    #     {"role": "user", "content": "Hello"},
-    #     {"role": "assistant", "content": "Hello everyone"}
-    # ]
-
-    conversation_history = []
-
-    # Event indicating that a listening session has ended.
-    listening_finished = asyncio.Event()
-
-    # Event indicating that Furhat has finished speaking.
-    speech_finished = asyncio.Event()
-
-    # Tracks whether the robot speech-end event was received.
-    #
-    # This prevents duplicate CSV entries if the speech
-    # completion event is received normally.
+    human_speech_start = None
+    robot_speech_start = None
     robot_speech_end_received = False
 
-    # =================================================
-    # 6. SAVE CONVERSATION TURN TO CSV
-    # =================================================
+    pending_segments = []
+    conversation_history = []
+
+    speech_revision = 0
+    floor_clear_event = asyncio.Event()
+    floor_check_task = None
+    incomplete_wait_expired = False
+    speech_finished_event = asyncio.Event()
+
+    furhat = AsyncFurhatClient(host=FURHAT_HOST)
+    furhat.set_logging_level("INFO")
 
     def save_turn(
         start_time,
@@ -277,814 +216,399 @@ async def main():
         speaker_type,
         speaker_id,
         transcript,
-        language=""
+        language="",
     ):
-
-        """
-        Saves one completed human or robot contribution.
-
-        Parameters:
-
-            start_time:
-                When the speaker started speaking.
-
-            end_time:
-                When the speaker finished speaking.
-
-            speaker_type:
-                Human or Robot.
-
-            speaker_id:
-                Currently Unknown for humans and Furhat for
-                the robot.
-
-            transcript:
-                Recognised or generated text.
-
-            language:
-                Language returned by the speech recogniser.
-        """
+        """Write a human or robot speech segment to the session CSV."""
 
         nonlocal turn_number
 
-        # Increment the total turn count.
+        if not start_time:
+            start_time = end_time
+
+        try:
+            duration = (
+                datetime.fromisoformat(end_time)
+                - datetime.fromisoformat(start_time)
+            ).total_seconds()
+        except (TypeError, ValueError):
+            duration = 0.0
+
         turn_number += 1
 
-        # Calculate speaking duration.
-        duration = (
-            datetime.fromisoformat(end_time)
-            - datetime.fromisoformat(start_time)
-        ).total_seconds()
-
-        # Create CSV row.
-        row = {
-
+        csv_writer.writerow({
             "turn_number": turn_number,
-
             "start_time": start_time,
-
             "end_time": end_time,
-
-            "duration_seconds": round(duration, 3),
-
+            "duration_seconds": round(max(duration, 0.0), 3),
             "speaker_type": speaker_type,
-
             "speaker_id": speaker_id,
-
             "transcript": transcript,
-
             "language": language,
-
-            "condition": persona
-
-        }
-
-        # Write the row to CSV.
-        csv_writer.writerow(row)
-
-        # Flush ensures data is saved immediately.
+            "condition": persona,
+        })
         csv_output.flush()
+        print(f"Saved {speaker_type} turn {turn_number}.")
 
-        print(
-            f"\nSaved {speaker_type} turn {turn_number}."
-        )
+    async def mark_floor_clear(revision):
+        """
+        Wait for a quiet interval, extending it for an unfinished phrase.
 
-    # =================================================
-    # 7. CONNECT TO FURHAT
-    # =================================================
+        If another person starts speaking, the event handler cancels this
+        task and starts a new check after that speech segment ends.
+        """
 
-    # Connect to the locally running Furhat robot.
+        nonlocal incomplete_wait_expired
 
-    furhat = AsyncFurhatClient(
-        host="localhost"
-    )
+        try:
+            await asyncio.sleep(FLOOR_CLEAR_SECONDS)
 
-    # Enable detailed API logging.
-    furhat.set_logging_level("DEBUG")
+            current_text = combine_segments(pending_segments)
 
-    # Establish connection.
-    await furhat.connect()
+            if transcript_looks_incomplete(current_text):
+                print(
+                    "\nThe recognized text appears unfinished. "
+                    f"Waiting another {INCOMPLETE_EXTRA_WAIT:.1f}s."
+                )
+                await asyncio.sleep(INCOMPLETE_EXTRA_WAIT)
 
-    print("\nSuccessfully connected to Furhat!")
+                if revision == speech_revision:
+                    incomplete_wait_expired = True
 
-    # =================================================
-    # 8. HUMAN SPEECH START EVENT
-    # =================================================
+        except asyncio.CancelledError:
+            return
+
+        if (
+            revision == speech_revision
+            and not controller.human_is_speaking
+            and not controller.robot_is_speaking
+        ):
+            floor_clear_event.set()
+            print("\nFloor check completed.")
 
     async def on_student_speech_start(event):
+        """Reset the floor timer whenever a person starts speaking."""
 
-        """
-        Triggered when the Realtime API detects
-        that a human participant has started speaking.
-        """
+        nonlocal human_speech_start
+        nonlocal floor_check_task
+        nonlocal speech_revision
+        nonlocal incomplete_wait_expired
 
-        nonlocal human_speech_start_time
-
-        # Ignore human speech events while Furhat speaks.
         if controller.robot_is_speaking:
-
             return
 
-        # Record the start time only once.
-        if human_speech_start_time is None:
+        speech_revision += 1
+        incomplete_wait_expired = False
+        floor_clear_event.clear()
 
-            human_speech_start_time = get_timestamp()
+        if floor_check_task and not floor_check_task.done():
+            floor_check_task.cancel()
 
-        print("\nStudent started speaking.")
+        if human_speech_start is None:
+            human_speech_start = timestamp_now()
 
-        # Inform the turn-taking controller.
         controller.process_audio_state(True)
-
-    # =================================================
-    # 9. HUMAN SPEECH END EVENT
-    # =================================================
+        print("\nHuman speech started; floor check reset.")
 
     async def on_student_speech_end(event):
+        """Save recognized text and start a fresh floor check."""
 
-        """
-        Triggered when the Realtime API detects the end
-        of a human speech segment.
+        nonlocal human_speech_start
+        nonlocal floor_check_task
+        nonlocal incomplete_wait_expired
 
-        The recognised transcript is stored and later
-        passed to the controller and SAIA.
-        """
-
-        nonlocal human_speech_start_time
-
-        # Ignore human speech events while Furhat speaks.
         if controller.robot_is_speaking:
-
             return
 
-        # Extract recognised text.
-        student_text = event.get("text", "")
-
-        # Extract detected language.
+        text = (event.get("text") or "").strip()
         language = event.get("language", "")
+        end_time = timestamp_now()
 
-        # Record the end time.
-        end_time = get_timestamp()
-
-        print("\nRecognised student speech:")
-        print(student_text)
-
-        # Inform the controller that human speech ended.
         controller.process_audio_state(False)
 
-        # Save only non-empty transcripts.
-        if student_text and student_text.strip():
+        if text:
+            print("\nRecognized speech segment:")
+            print(text)
 
-            # Save the human turn in the CSV.
-            if human_speech_start_time is not None:
-
-                save_turn(
-
-                    start_time=human_speech_start_time,
-
-                    end_time=end_time,
-
-                    speaker_type="Human",
-
-                    # Speaker diarisation is not implemented.
-                    speaker_id="Unknown",
-
-                    transcript=student_text,
-
-                    language=language
-
-                )
-
-            # Store the transcript for the complete
-            # student contribution.
-            pending_student_segments.append({
-
-                "text": student_text.strip(),
-
-                "language": language
-
+            start_time = human_speech_start or end_time
+            save_turn(
+                start_time,
+                end_time,
+                "Human",
+                "Unknown",
+                text,
+                language,
+            )
+            pending_segments.append({
+                "text": text,
+                "language": language,
             })
 
-            print(
-                "\nStudent speech segment added to collection."
-            )
+        human_speech_start = None
+        incomplete_wait_expired = False
 
-        # Reset the speech start timestamp.
-        human_speech_start_time = None
+        if floor_check_task and not floor_check_task.done():
+            floor_check_task.cancel()
 
-    # =================================================
-    # 10. LISTENING COMPLETION EVENT
-    # =================================================
+        floor_check_task = asyncio.create_task(
+            mark_floor_clear(speech_revision)
+        )
 
     async def on_listening_end(event):
-
-        """
-        Triggered when Furhat's listening session ends.
-
-        Possible causes include:
-
-            speech_end
-            silence_timeout
-
-        The event wakes up the main conversation loop.
-        """
-
         cause = event.get("cause", "")
-
-        print(
-            f"\nListening ended. Cause: {cause}"
-        )
-
-        listening_finished.set()
-
-    # =================================================
-    # 11. ROBOT SPEECH START EVENT
-    # =================================================
+        print(f"\nFurhat listening ended. Cause: {cause}")
 
     async def on_robot_speech_start(event):
-
-        """
-        Triggered when Furhat begins speaking.
-
-        Records the robot speech start timestamp.
-        """
-
-        nonlocal robot_speech_start_time
-
-        robot_speech_start_time = get_timestamp()
-
-        print("\nFurhat started speaking.")
-
-    # =================================================
-    # 12. ROBOT SPEECH END EVENT
-    # =================================================
+        nonlocal robot_speech_start
+        robot_speech_start = timestamp_now()
+        print("\nAnna started speaking.")
 
     async def on_robot_speech_end(event):
-
-        """
-        Triggered when Furhat finishes speaking.
-
-        The generated robot response is saved in the CSV.
-        The speech_finished event allows robot_speak()
-        to continue.
-        """
-
-        nonlocal robot_speech_start_time
-
+        nonlocal robot_speech_start
         nonlocal robot_speech_end_received
 
-        # Extract the robot's spoken text.
-        robot_text = event.get("text", "")
+        text = (event.get("text") or "").strip()
+        end_time = timestamp_now()
 
-        # Record the end timestamp.
-        end_time = get_timestamp()
+        save_turn(
+            robot_speech_start or end_time,
+            end_time,
+            "Robot",
+            "Furhat",
+            text,
+        )
 
-        print("\nFurhat finished speaking.")
-
-        # Save the robot contribution.
-        if robot_speech_start_time is not None:
-
-            save_turn(
-
-                start_time=robot_speech_start_time,
-
-                end_time=end_time,
-
-                speaker_type="Robot",
-
-                speaker_id="Furhat",
-
-                transcript=robot_text,
-
-                language=""
-
-            )
-
-            robot_speech_start_time = None
-
-        # Mark that the normal speech-end event arrived.
+        robot_speech_start = None
         robot_speech_end_received = True
-
-        # Inform robot_speak() that speech has completed.
-        speech_finished.set()
-
-    # =================================================
-    # 13. REGISTER REALTIME API EVENT HANDLERS
-    # =================================================
-
-    """
-    Event handlers connect the Realtime API events
-    to the functions defined above.
-    """
+        speech_finished_event.set()
+        print("Anna finished speaking.")
 
     furhat.add_handler(
-
         Events.response_hear_start,
-
-        on_student_speech_start
-
+        on_student_speech_start,
     )
-
     furhat.add_handler(
-
         Events.response_hear_end,
-
-        on_student_speech_end
-
+        on_student_speech_end,
     )
-
     furhat.add_handler(
-
         Events.response_listen_end,
-
-        on_listening_end
-
+        on_listening_end,
     )
-
     furhat.add_handler(
-
         Events.response_speak_start,
-
-        on_robot_speech_start
-
+        on_robot_speech_start,
     )
-
     furhat.add_handler(
-
         Events.response_speak_end,
-
-        on_robot_speech_end
-
+        on_robot_speech_end,
     )
-
-    # =================================================
-    # 14. START FURHAT LISTENING
-    # =================================================
 
     async def start_listening():
+        """Start continuous listening without discarding pending speech."""
 
-        """
-        Starts a new listening session.
-
-        partial=False:
-            Only final speech transcripts are processed.
-
-        concat=True:
-            Speech segments are combined by the API.
-
-        no_speech_timeout:
-            Maximum waiting time when nobody speaks.
-
-        end_speech_timeout:
-            Silence duration used to determine when a
-            human contribution has ended.
-        """
-
-        # Reset the listening event before starting again.
-        listening_finished.clear()
+        floor_clear_event.clear()
 
         await furhat.request_listen_start(
-
-            partial=False,
-
-            concat=True,
-
-            no_speech_timeout=NO_SPEECH_TIMEOUT,
-
-            end_speech_timeout=END_SPEECH_TIMEOUT
-
+            partial=True,
+            concat=False,
+            stop_no_speech=False,
+            stop_robot_start=True,
+            stop_user_end=False,
+            resume_robot_end=False,
+            end_speech_timeout=END_SPEECH_TIMEOUT,
         )
 
-        print("\n================================")
-        print("FURHAT IS LISTENING")
-        print("================================")
+        print("\nAnna is listening.")
 
-    # =================================================
-    # 15. COLLECT STUDENT CONTRIBUTION
-    # =================================================
+    async def anna_speaks(response_text):
+        """Speak the approved response and wait for Furhat to finish."""
 
-    def collect_student_contribution():
-
-        """
-        Combines all speech segments collected during
-        the current listening session.
-
-        Example:
-
-            Segment 1: "I think Germany"
-            Segment 2: "is a good place to study"
-
-        Combined contribution:
-
-            "I think Germany is a good place to study"
-
-        This complete contribution is passed to both
-        the controller and SAIA.
-        """
-
-        nonlocal pending_student_segments
-
-        if not pending_student_segments:
-
-            return ""
-
-        # Join all recognised speech segments.
-        complete_message = " ".join(
-
-            segment["text"]
-
-            for segment in pending_student_segments
-
-        )
-
-        print("\n================================")
-        print("COMPLETE STUDENT CONTRIBUTION")
-        print("================================")
-
-        print(complete_message)
-
-        # Clear the segments after collection.
-        pending_student_segments = []
-
-        return complete_message
-
-    # =================================================
-    # 16. GENERATE RESPONSE USING SAIA
-    # =================================================
-
-    async def get_llm_response(student_message):
-
-        """
-        Sends the conversation history to SAIA.
-
-        The same response-generation function is used
-        for both introvert and extrovert conditions.
-
-        The turn-taking controller determines WHEN
-        Furhat speaks. SAIA determines WHAT it says.
-        """
-
-        print("\n================================")
-        print("SENDING CONVERSATION TO SAIA")
-        print("================================")
-
-        print("Personality:", persona)
-
-        print("\nLatest student contribution:")
-        print(student_message)
-
-        # Add the latest human contribution to history.
-        conversation_history.append({
-
-            "role": "user",
-
-            "content": student_message
-
-        })
-
-        print("\nConversation history length:")
-        print(len(conversation_history))
-
-        # Run the synchronous SAIA function in a separate
-        # thread so that the asynchronous event loop
-        # remains available.
-        robot_response = await asyncio.to_thread(
-
-            generate_response,
-
-            conversation_history.copy(),
-
-            persona
-
-        )
-
-        # Fallback if SAIA returns an empty response.
-        if not robot_response:
-
-            robot_response = (
-                "Could you tell me a little more about that?"
-            )
-
-        # Add the robot response to conversation history.
-        conversation_history.append({
-
-            "role": "assistant",
-
-            "content": robot_response
-
-        })
-
-        print("\nSAIA GENERATED RESPONSE:")
-        print(robot_response)
-
-        return robot_response
-
-    # =================================================
-    # 17. ROBOT SPEAKING FUNCTION
-    # =====================================================
-
-    async def robot_speak(student_message):
-
-        """
-        Complete robot speaking workflow.
-
-        Steps:
-
-            1. Generate a response using SAIA.
-            2. Inform the controller that Furhat is speaking.
-            3. Send the response to Furhat.
-            4. Wait for the speech-end event.
-            5. Save the robot contribution.
-            6. Reset the controller.
-        """
-
-        nonlocal robot_speech_start_time
-
+        nonlocal robot_speech_start
         nonlocal robot_speech_end_received
 
-        # -------------------------------------------------
-        # 17.1 GENERATE ROBOT RESPONSE
-        # -------------------------------------------------
+        response_text = (response_text or "").strip()
+        if not response_text:
+            print("No usable response generated; Anna stays silent.")
+            return False
 
-        try:
+        print("\nAnna's response:")
+        print(response_text)
 
-            response = await get_llm_response(
-                student_message
-            )
-
-        except Exception as error:
-
-            print("\nSAIA ERROR:")
-            print(error)
-
-            # Use a fallback response if SAIA fails.
-            response = (
-                "That's interesting. "
-                "Could you tell me a little more?"
-            )
-
-            conversation_history.append({
-
-                "role": "assistant",
-
-                "content": response
-
-            })
-
-        # -------------------------------------------------
-        # 17.2 PREPARE FURHAT TO SPEAK
-        # -------------------------------------------------
-
-        print("\n================================")
-        print("FURHAT IS PREPARING TO SPEAK")
-        print("================================")
-
-        # Update controller state.
         controller.robot_started_speaking()
-
-        # Reset the speech completion event.
-        speech_finished.clear()
-
-        # Reset the event-received flag.
+        speech_finished_event.clear()
         robot_speech_end_received = False
-
-        # Record initial speech start time.
-        robot_speech_start_time = get_timestamp()
-
-        # -------------------------------------------------
-        # 17.3 SEND RESPONSE TO FURHAT
-        # -------------------------------------------------
+        robot_speech_start = timestamp_now()
 
         try:
-
-            await furhat.request_speak_text(response)
-
-            print("\nWaiting for Furhat to finish speaking...")
-
-            # Wait until the response.speak.end event arrives.
+            await furhat.request_speak_text(response_text)
             await asyncio.wait_for(
-
-                speech_finished.wait(),
-
-                timeout=ROBOT_SPEECH_TIMEOUT
-
+                speech_finished_event.wait(),
+                timeout=ROBOT_SPEECH_TIMEOUT,
             )
-
         except asyncio.TimeoutError:
-
-            print(
-                "\nWARNING: Robot speech completion timed out."
-            )
-
+            print("Timed out waiting for Anna's speech-end event.")
         except Exception as error:
-
-            print("\nFURHAT SPEECH ERROR:")
-            print(error)
-
+            print(f"Furhat speech request failed: {error}")
         finally:
-
-            # -------------------------------------------------
-            # 17.4 SAVE FALLBACK ROBOT RECORD IF NECESSARY
-            # -------------------------------------------------
-
-            # Normally, the speech-end event saves the turn.
-            # If that event was not received, save the response
-            # here to avoid losing the robot contribution.
-
             if (
-
                 not robot_speech_end_received
-
-                and robot_speech_start_time is not None
-
+                and robot_speech_start is not None
             ):
-
                 save_turn(
-
-                    start_time=robot_speech_start_time,
-
-                    end_time=get_timestamp(),
-
-                    speaker_type="Robot",
-
-                    speaker_id="Furhat",
-
-                    transcript=response,
-
-                    language=""
-
+                    robot_speech_start,
+                    timestamp_now(),
+                    "Robot",
+                    "Furhat",
+                    response_text,
                 )
-
-                robot_speech_start_time = None
-
-            # -------------------------------------------------
-            # 17.5 RESET CONTROLLER
-            # -------------------------------------------------
+                robot_speech_start = None
 
             controller.robot_finished_speaking()
 
-            print("\nRobot turn completed.")
-
-    # =================================================
-    # 18. MAIN CONVERSATION LOOP
-    # =================================================
+        return True
 
     try:
+        await furhat.connect()
+        print("\nConnected to Furhat.")
 
-        # Start the first listening session.
         await start_listening()
 
         while True:
+            await floor_clear_event.wait()
 
-            # Wait until the listening session ends.
-            await listening_finished.wait()
-
-            print("\nListening session completed.")
-
-            # Collect all recognised student speech.
-            student_message = collect_student_contribution()
-
-            # -------------------------------------------------
-            # 18.1 HANDLE EMPTY LISTENING SESSIONS
-            # -------------------------------------------------
-
-            # If nobody spoke, restart listening.
-            if not student_message:
-
-                print(
-                    "\nNo student contribution detected."
-                )
-
-                await start_listening()
-
+            if controller.human_is_speaking or not pending_segments:
+                floor_clear_event.clear()
                 continue
 
-            # -------------------------------------------------
-            # 18.2 ASK THE TURN-TAKING CONTROLLER
-            # -------------------------------------------------
+            contribution = combine_segments(pending_segments)
+            if not contribution:
+                floor_clear_event.clear()
+                continue
 
-            print("\nChecking turn-taking controller...")
+            looks_incomplete = transcript_looks_incomplete(contribution)
+            if looks_incomplete and not incomplete_wait_expired:
+                # Keep the text. The next speech onset/end will restart
+                # the floor check with the extended wait.
+                floor_clear_event.clear()
+                continue
 
-            # IMPORTANT CHANGE:
-            #
-            # Pass the complete student transcript to the
-            # controller.
-            #
-            # The controller uses this text to check whether
-            # the participant explicitly addressed Furhat.
-            #
-            # Without this argument, direct-address detection
-            # cannot work.
+            print("\nCompleted human contribution:")
+            print(contribution)
 
-            should_speak = controller.should_robot_speak(
-                student_message
+            # Only a named request gets the direct-address override.
+            # Other complete contributions still reach the controller's
+            # normal introvert/extrovert decision.
+            named_direct_request = (
+                has_anna_name(contribution)
+                and controller.is_directly_addressed(contribution)
             )
 
-            print(
-                "\nController decision:",
-                should_speak
-            )
+            revision_before_decision = speech_revision
 
-            # -------------------------------------------------
-            # 18.3 ROBOT SPEAKS
-            # -------------------------------------------------
-
-            if should_speak:
-
-                print(
-                    "\nController decided that Furhat should speak."
-                )
-
-                await robot_speak(student_message)
-
-            # -------------------------------------------------
-            # 18.4 ROBOT REMAINS SILENT
-            # -------------------------------------------------
-
+            if named_direct_request:
+                print("Anna was directly addressed by name.")
+                should_speak = controller.should_robot_speak(contribution)
             else:
+                # Empty text prevents the controller's broad direct-request
+                # text patterns from treating a general group question as
+                # an automatic direct address. Its persona turn,
+                # probability, cooldown, and hard-ceiling rules still run.
+                should_speak = controller.should_robot_speak("")
 
+            if (
+                revision_before_decision != speech_revision
+                or controller.human_is_speaking
+                or not floor_clear_event.is_set()
+            ):
                 print(
-                    "\nController decided that Furhat should remain silent."
+                    "A person started speaking during the decision. "
+                    "The floor check will restart."
                 )
+                continue
 
-                # Even when Furhat does not speak, the human
-                # contribution must be added to conversation
-                # history so SAIA has the full context later.
+            conversation_history.append({
+                "role": "user",
+                "content": contribution,
+            })
+            conversation_history = conversation_history[-12:]
 
+            # This contribution has now been considered by the controller.
+            pending_segments.clear()
+            floor_clear_event.clear()
+            incomplete_wait_expired = False
+
+            if not should_speak:
+                print(
+                    "Controller decision: Anna waits; the group continues."
+                )
+                continue
+
+            # Generate speech only after the controller has approved it.
+            response_style = choose_response_style(
+                persona,
+                addressed_to_robot=named_direct_request,
+            )
+            print(f"Selected response style: {response_style}")
+
+            revision_before_generation = speech_revision
+            response_text = await asyncio.to_thread(
+                generate_response,
+                conversation_history[:-1],
+                contribution,
+                persona,
+                response_style,
+            )
+
+            # Do not speak a stale response if a human started talking
+            # while SAIA was generating it.
+            if (
+                revision_before_generation != speech_revision
+                or controller.human_is_speaking
+            ):
+                print(
+                    "A person spoke while Anna's words were being "
+                    "prepared. Anna will wait for the next opportunity."
+                )
+                continue
+
+            spoke = await anna_speaks(response_text)
+
+            if spoke:
                 conversation_history.append({
-
-                    "role": "user",
-
-                    "content": student_message
-
+                    "role": "assistant",
+                    "content": response_text,
                 })
+                conversation_history = conversation_history[-12:]
 
-            # -------------------------------------------------
-            # 18.5 RESTART LISTENING
-            # -------------------------------------------------
-
-            await start_listening()
-
-    # =================================================
-    # 19. HANDLE CANCELLATION AND INTERRUPTIONS
-    # =================================================
+                # Furhat can stop listening when Anna begins speaking.
+                await start_listening()
 
     except asyncio.CancelledError:
-
-        print("\nExperiment task cancelled.")
-
-        # Re-raise cancellation so asyncio can shut down
-        # correctly. The finally block still performs cleanup.
-        raise
+        print("\nSession cancelled.")
 
     except KeyboardInterrupt:
-
         print("\nKeyboard interruption received.")
 
-    # =================================================
-    # 20. CLEANUP AND SAVE EXPERIMENT DATA
-    # =================================================
-
     finally:
+        print("\nStopping the session...")
 
-        print("\nStopping experiment and cleaning up...")
+        if floor_check_task and not floor_check_task.done():
+            floor_check_task.cancel()
 
-        # Disconnect from Furhat.
         try:
-
             await furhat.disconnect()
-
         except Exception as error:
+            print(f"Disconnect notice: {error}")
 
-            print("\nDisconnect warning:")
-            print(error)
-
-        # Close the CSV file.
         if not csv_output.closed:
-
             csv_output.close()
 
-        print("\n================================")
-        print("EXPERIMENT SESSION FINISHED")
-        print("================================")
+        print(f"Session CSV saved to: {csv_path}")
+        print(f"Turns recorded: {turn_number}")
 
-        print("\nFurhat disconnected.")
-
-        print("CSV data saved successfully.")
-
-        print("\nCSV location:")
-        print(csv_file)
-
-        print("\nTotal recorded turns:")
-        print(turn_number)
-
-        print("\nConversation messages:")
-        print(len(conversation_history))
-
-
-# =====================================================
-# 21. START THE EXPERIMENT
-# =====================================================
 
 if __name__ == "__main__":
-
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\nStopped by user.")
