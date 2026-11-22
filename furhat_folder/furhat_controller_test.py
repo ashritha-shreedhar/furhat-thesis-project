@@ -53,16 +53,39 @@ from controller import TurnTakingController
 # =====================================================
 
 # Choose "introvert" or "extrovert".
-PERSONA = "introvert"
+PERSONA = "extrovert"
 
 # Use the physical robot's IP address, or "localhost" for the SDK.
 FURHAT_HOST = "localhost"
 
 # Silence Furhat waits for before treating speech as finished.
 # 4.5 s made Anna answer far too late for a natural conversation.
-# 2.5 s still lets students pause to think. Lower it if she feels slow;
-# raise it if she cuts students off.
-END_SPEECH_TIMEOUT = 2.5
+# The extrovert is quicker to take the floor; the introvert waits longer.
+# Lower a value if Anna feels slow; raise it if she cuts students off.
+END_SPEECH_TIMEOUTS = {
+    "extrovert": 2.5,
+    "introvert": 3.5,
+}
+END_SPEECH_TIMEOUT = END_SPEECH_TIMEOUTS[PERSONA]
+
+# A silence-based system cannot tell a thinking pause from a finished
+# turn. When the transcript ends mid-sentence ("... the descriptions
+# were"), Anna listens this many extra seconds before deciding the
+# student is done. It is used at most once per turn.
+CONTINUATION_GRACE_SECONDS = 2.0
+
+# FLOOR CHECK. Before Anna volunteers (controller said "speak", nobody
+# called her), she waits this long, counted from the end of the
+# student's turn, to see if someone else takes the floor. If anyone
+# speaks, she drops her reply and treats that speech as the next turn.
+# Together with END_SPEECH_TIMEOUT this means she needs about 4 s of
+# silence (extrovert) or 5.5 s (introvert) before speaking unprompted,
+# so a 3 s thinking pause no longer lets her in. When a student calls
+# her by name she answers without this wait.
+FLOOR_WAIT_SECONDS = {
+    "extrovert": 1.5,
+    "introvert": 2.0,
+}
 
 # Maximum time Furhat waits for speech to begin.
 NO_SPEECH_TIMEOUT = 8.0
@@ -94,6 +117,37 @@ def normalize_transcript(text):
     """Normalize text before comparing partial and final transcripts."""
 
     return " ".join((text or "").lower().split())
+
+
+# Words that almost never end a finished thought.
+UNFINISHED_ENDINGS = {
+    "and", "but", "so", "because", "or", "the", "a", "an", "to", "of",
+    "in", "on", "at", "for", "with", "which", "if", "when", "while",
+    "as", "is", "was", "were", "are", "be", "been", "i", "we", "they",
+    "my", "our", "your", "their", "also", "then", "like", "maybe",
+    "about", "from", "by", "than", "would", "could", "should", "will",
+    "can", "have", "has", "had", "do", "did", "does", "what", "how",
+    "why", "where", "who", "um", "uh", "uhm", "hmm",
+}
+
+
+def sounds_unfinished(text):
+    """
+    Guess whether a transcript stops in the middle of a thought.
+
+    Furhat's transcripts usually have no punctuation, so this checks
+    whether the last word is one that normally continues a sentence.
+    A wrong guess only costs Anna a short extra wait.
+    """
+
+    text = (text or "").strip()
+
+    if not text or text.endswith((".", "?", "!")):
+        return False
+
+    last_word = text.lower().split()[-1].strip(".,;:!?")
+
+    return last_word in UNFINISHED_ENDINGS
 
 
 def texts_match(partial_text, final_text):
@@ -598,7 +652,7 @@ async def main():
     # 9. START AND RESTART LISTENING
     # =================================================
 
-    async def start_listening():
+    async def start_listening(no_speech_timeout=None):
         """
         Start listening with interim ASR enabled.
 
@@ -631,7 +685,7 @@ async def main():
             stop_robot_start=True,
             stop_user_end=True,
             resume_robot_end=False,
-            no_speech_timeout=NO_SPEECH_TIMEOUT,
+            no_speech_timeout=no_speech_timeout or NO_SPEECH_TIMEOUT,
             end_speech_timeout=END_SPEECH_TIMEOUT,
         )
 
@@ -777,21 +831,50 @@ async def main():
     # 13. MAIN CONVERSATION LOOP
     # =================================================
 
+    # Speech heard during the floor check, to be handled as the next turn.
+    carried_over = None
+
     try:
         await start_listening()
 
         while True:
-            # Wait until Furhat reports that the listening session ended.
-            await listening_finished.wait()
+            if carried_over is not None:
+                student_message = carried_over
+                carried_over = None
+            else:
+                # Wait until Furhat reports that the listening ended.
+                await listening_finished.wait()
 
-            print("\nListening session completed.")
+                print("\nListening session completed.")
 
-            student_message = collect_student_contribution()
+                student_message = collect_student_contribution()
 
-            if not student_message:
-                print("\nNo student contribution detected.")
-                await start_listening()
-                continue
+                if not student_message:
+                    print("\nNo student contribution detected.")
+                    await start_listening()
+                    continue
+
+            # If the student stopped mid-sentence, listen a little longer
+            # before treating the turn as finished.
+            if sounds_unfinished(student_message):
+                print(
+                    "\nThe contribution sounds unfinished. Waiting "
+                    f"{CONTINUATION_GRACE_SECONDS} seconds for the "
+                    "student to continue..."
+                )
+
+                await start_listening(
+                    no_speech_timeout=CONTINUATION_GRACE_SECONDS
+                )
+                await listening_finished.wait()
+
+                continuation = collect_student_contribution()
+
+                if continuation:
+                    student_message = (
+                        f"{student_message} {continuation}".strip()
+                    )
+                    print("The student continued; merged into one turn.")
 
             # The listening session is over, so nobody is speaking now.
             # This also clears a "speaking" flag left behind by speech
@@ -853,6 +936,31 @@ async def main():
                 )
 
             reply_shape = analysis.get("response_shape", "")
+
+            # Floor check: only for unprompted replies.
+            if should_speak and decision_label == "controller_speak":
+                already_waited = (
+                    time.monotonic() - listening_end_monotonic
+                    if listening_end_monotonic is not None else 0.0
+                )
+                remaining = FLOOR_WAIT_SECONDS[persona] - already_waited
+
+                if remaining > 0.3:
+                    print(
+                        f"\nFloor check: waiting {remaining:.1f} s to "
+                        "see if someone else speaks..."
+                    )
+                    await start_listening(no_speech_timeout=remaining)
+                    await listening_finished.wait()
+                    taken = collect_student_contribution()
+
+                    if taken:
+                        print("The floor was taken. Anna stays quiet.")
+                        log_decision(
+                            student_message, analysis, "floor_taken", ""
+                        )
+                        carried_over = taken
+                        continue
 
             if should_speak and not analysis.get("response"):
                 decision_label += "_but_no_reply"

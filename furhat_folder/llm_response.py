@@ -240,6 +240,47 @@ def _format_history(conversation_history):
 # ADDRESSEE CLASSIFICATION
 # =====================================================
 
+# Spellings of Anna's name that speech recognition produces.
+_NAME_PATTERN = re.compile(
+    r"\b(anna|ana|anne|hanna|hannah|annah|ahna|anja|ann)\b",
+    re.IGNORECASE,
+)
+_ROBOT_PATTERN = re.compile(r"\b(robot|furhat)\b", re.IGNORECASE)
+
+
+def addressing_cue(conversation_history, text):
+    """
+    Cheap rule that decides whether the classifier may even be asked.
+
+    Anna can only count as addressed when
+    - her name (or "robot"/"Furhat") is in the student's text, or
+    - Anna spoke immediately before, so this is a direct reply to her.
+
+    Anything else goes to the personality controller. Returns the reason
+    as a string, or "" when there is no cue.
+    """
+
+    if _NAME_PATTERN.search(text or ""):
+        return "name"
+
+    if _ROBOT_PATTERN.search(text or ""):
+        return "robot"
+
+    # A plain reply counts as aimed at Anna only when she just asked
+    # something. Otherwise a student's next remark is usually meant for
+    # the other students.
+    if (
+        conversation_history
+        and conversation_history[-1].get("role") == "assistant"
+        and (conversation_history[-1].get("content") or "")
+        .strip()
+        .endswith("?")
+    ):
+        return "reply_to_anna"
+
+    return ""
+
+
 def classify_turn(conversation_history, current_student_text, personality):
     """
     Decide whether the latest student contribution was directed to Anna.
@@ -457,13 +498,29 @@ def analyze_turn(
 
     shape_name = choose_response_shape(personality, last_shape)
 
+    cue = addressing_cue(conversation_history, current_student_text)
+
     with ThreadPoolExecutor(max_workers=2) as executor:
-        classification_future = executor.submit(
-            classify_turn,
-            conversation_history,
-            current_student_text,
-            personality,
-        )
+        if cue:
+            # Name, "robot", or a direct reply to Anna: let SAIA confirm
+            # that the student really meant her.
+            classification_future = executor.submit(
+                classify_turn,
+                conversation_history,
+                current_student_text,
+                personality,
+            )
+        else:
+            # No cue at all: not addressed. Skips the SAIA call and
+            # prevents false positives.
+            classification_future = executor.submit(
+                lambda: {
+                    "addressed_to_robot": False,
+                    "intent": "not directed to Anna",
+                    "reason": "No name, robot mention or reply to Anna.",
+                    "classification_ok": True,
+                }
+            )
 
         response_future = executor.submit(
             generate_response,
