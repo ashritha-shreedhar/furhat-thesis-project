@@ -22,6 +22,7 @@ of repeating a generic fallback sentence.
 
 import asyncio
 import csv
+import difflib
 import sys
 import time
 
@@ -52,13 +53,16 @@ from controller import TurnTakingController
 # =====================================================
 
 # Choose "introvert" or "extrovert".
-PERSONA = "extrovert"
+PERSONA = "introvert"
 
 # Use the physical robot's IP address, or "localhost" for the SDK.
 FURHAT_HOST = "localhost"
 
 # Silence Furhat waits for before treating speech as finished.
-END_SPEECH_TIMEOUT = 4.5
+# 4.5 s made Anna answer far too late for a natural conversation.
+# 2.5 s still lets students pause to think. Lower it if she feels slow;
+# raise it if she cuts students off.
+END_SPEECH_TIMEOUT = 2.5
 
 # Maximum time Furhat waits for speech to begin.
 NO_SPEECH_TIMEOUT = 8.0
@@ -90,6 +94,24 @@ def normalize_transcript(text):
     """Normalize text before comparing partial and final transcripts."""
 
     return " ".join((text or "").lower().split())
+
+
+def texts_match(partial_text, final_text):
+    """
+    Decide whether a prepared partial transcript is close enough to the
+    final transcript to reuse its prepared reply.
+
+    ASR rarely returns identical text twice (punctuation, one changed
+    word), so an exact match almost never worked.
+    """
+
+    first = normalize_transcript(partial_text)
+    second = normalize_transcript(final_text)
+
+    if not first or not second:
+        return False
+
+    return difflib.SequenceMatcher(None, first, second).ratio() >= 0.92
 
 
 # =====================================================
@@ -134,6 +156,8 @@ async def main():
         "transcript",
         "language",
         "condition",
+        "response_shape",
+        "response_delay_seconds",
     ]
 
     csv_output = open(
@@ -154,6 +178,40 @@ async def main():
     print("\nExperiment data will be saved to:")
     print(csv_file)
 
+    # A second CSV records every decision Anna makes, including the
+    # times she stays silent. Use it to check how the controller behaves.
+    decision_file = data_folder / f"{persona}_decisions_{session_time}.csv"
+
+    decision_columns = [
+        "timestamp",
+        "student_message",
+        "addressed_to_robot",
+        "classification_ok",
+        "decision",
+        "response_shape",
+        "human_turns_since_robot",
+        "speaking_chance",
+        "seconds_since_robot",
+    ]
+
+    decision_output = open(
+        decision_file,
+        mode="w",
+        newline="",
+        encoding="utf-8",
+    )
+
+    decision_writer = csv.DictWriter(
+        decision_output,
+        fieldnames=decision_columns,
+    )
+
+    decision_writer.writeheader()
+    decision_output.flush()
+
+    print("Decision log will be saved to:")
+    print(decision_file)
+
     # -------------------------------------------------
     # 5.3 Conversation and event state
     # -------------------------------------------------
@@ -173,6 +231,17 @@ async def main():
     speech_finished = asyncio.Event()
 
     robot_speech_end_received = False
+
+    # Shape (length/type) of Anna's last spoken reply, so the next
+    # reply can be different.
+    last_spoken_shape = None
+
+    # When Furhat's last listening session ended, to measure how long
+    # Anna takes to start speaking.
+    listening_end_monotonic = None
+
+    # Details about the reply Anna is about to speak, for the CSV.
+    current_robot_meta = {}
 
     # Partial ASR and response-preparation state.
     latest_partial_text = ""
@@ -216,6 +285,14 @@ async def main():
                 "transcript": transcript,
                 "language": language,
                 "condition": persona,
+                "response_shape": (
+                    current_robot_meta.get("response_shape", "")
+                    if speaker_type == "Robot" else ""
+                ),
+                "response_delay_seconds": (
+                    current_robot_meta.get("response_delay_seconds", "")
+                    if speaker_type == "Robot" else ""
+                ),
             }
         )
 
@@ -223,6 +300,41 @@ async def main():
         csv_output.flush()
 
         print(f"\nSaved {speaker_type} turn {turn_number}.")
+
+    def log_decision(student_message, analysis, decision, shape=""):
+        """Record one decision, including times Anna stays silent."""
+
+        seconds_since_robot = time.time() - getattr(
+            controller,
+            "last_robot_spoken_time",
+            time.time(),
+        )
+
+        decision_writer.writerow(
+            {
+                "timestamp": get_timestamp(),
+                "student_message": student_message,
+                "addressed_to_robot": analysis.get(
+                    "addressed_to_robot", False
+                ),
+                "classification_ok": analysis.get(
+                    "classification_ok", True
+                ),
+                "decision": decision,
+                "response_shape": shape,
+                "human_turns_since_robot": getattr(
+                    controller,
+                    "human_turns_since_last_robot_turn",
+                    "",
+                ),
+                "speaking_chance": round(
+                    getattr(controller, "current_speaking_chance", 0.0),
+                    2,
+                ),
+                "seconds_since_robot": round(seconds_since_robot, 1),
+            }
+        )
+        decision_output.flush()
 
     # -------------------------------------------------
     # 5.5 Connect to Furhat
@@ -289,6 +401,7 @@ async def main():
                 conversation_history.copy(),
                 text,
                 persona,
+                last_spoken_shape,
             )
 
         except Exception as error:
@@ -396,7 +509,10 @@ async def main():
     async def on_listening_end(event):
         """Wake the main loop when Furhat's listening session ends."""
 
+        nonlocal listening_end_monotonic
+
         cause = event.get("cause", "")
+        listening_end_monotonic = time.monotonic()
         print(f"\nListening ended. Cause: {cause}")
         listening_finished.set()
 
@@ -410,6 +526,13 @@ async def main():
         nonlocal robot_speech_start_time
 
         robot_speech_start_time = get_timestamp()
+
+        if listening_end_monotonic is not None:
+            current_robot_meta["response_delay_seconds"] = round(
+                time.monotonic() - listening_end_monotonic,
+                2,
+            )
+
         print("\nAnna started speaking.")
 
     async def on_robot_speech_end(event):
@@ -548,15 +671,14 @@ async def main():
 
     async def get_final_turn_analysis(student_message):
         """
-        Reuse the prepared analysis only when its transcript exactly
-        matches the final ASR transcript. Otherwise analyze the final
+        Reuse the prepared analysis when its transcript is almost the
+        same as the final ASR transcript. Otherwise analyze the final
         transcript with the current conversation context.
         """
 
         if (
             prepared_analysis is not None
-            and normalize_transcript(prepared_partial_text)
-            == normalize_transcript(student_message)
+            and texts_match(prepared_partial_text, student_message)
         ):
             print(
                 "\nUsing the response prepared while the student "
@@ -574,6 +696,7 @@ async def main():
             conversation_history.copy(),
             student_message,
             persona,
+            last_spoken_shape,
         )
 
     # =================================================
@@ -670,6 +793,15 @@ async def main():
                 await start_listening()
                 continue
 
+            # The listening session is over, so nobody is speaking now.
+            # This also clears a "speaking" flag left behind by speech
+            # events that produced no text.
+            controller.human_is_speaking = False
+
+            # Count this completed human turn in the controller every
+            # time, including turns addressed to Anna.
+            controller.update_turn_completion()
+
             # SAIA classifies the latest contribution and prepares a reply.
             analysis = await get_final_turn_analysis(student_message)
 
@@ -698,6 +830,7 @@ async def main():
             # Decision 1: direct address overrides the personality chance.
             if analysis.get("addressed_to_robot", False):
                 should_speak = True
+                decision_label = "addressed"
                 print(
                     "\nDecision: the student addressed Anna. "
                     "Anna should respond."
@@ -714,14 +847,37 @@ async def main():
 
                 # Contextual addressee classification is handled by SAIA.
                 should_speak = controller.should_robot_speak()
+                decision_label = (
+                    "controller_speak" if should_speak
+                    else "controller_wait"
+                )
+
+            reply_shape = analysis.get("response_shape", "")
+
+            if should_speak and not analysis.get("response"):
+                decision_label += "_but_no_reply"
+
+            log_decision(
+                student_message,
+                analysis,
+                decision_label,
+                reply_shape if should_speak else "",
+            )
 
             if should_speak:
+                current_robot_meta.clear()
+                current_robot_meta["response_shape"] = reply_shape
+
                 response_text = await robot_speak(
                     analysis.get("response", "")
                 )
 
+                current_robot_meta.clear()
+
                 # Save only a response Anna actually attempted to speak.
                 if response_text:
+                    last_spoken_shape = reply_shape
+
                     conversation_history.append(
                         {
                             "role": "assistant",
@@ -758,6 +914,9 @@ async def main():
 
         if not csv_output.closed:
             csv_output.close()
+
+        if not decision_output.closed:
+            decision_output.close()
 
         print("\n================================")
         print("EXPERIMENT SESSION FINISHED")

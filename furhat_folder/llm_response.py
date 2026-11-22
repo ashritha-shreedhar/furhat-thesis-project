@@ -5,11 +5,19 @@ These are separate jobs:
 1. Decide whether the student was speaking to Anna.
 2. Write a natural reply to the student's contribution.
 
+The reply LENGTH and TYPE (one, two or three sentences, or an answer
+followed by a question) is chosen here in code, with different weights
+for the introvert and extrovert conditions. The LLM is then told exactly
+which shape to write. This is more reliable than asking the model to
+"vary its answers", and the chosen shape can be logged for analysis.
+
 The classifier returns YES or NO instead of JSON. This avoids making
 Anna's spoken reply depend on the model returning perfectly formatted JSON.
 """
 
 import os
+import random
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -40,20 +48,166 @@ client = OpenAI(
 MODEL = "qwen3-30b-a3b-instruct-2507"
 
 
+# =====================================================
+# STUDY TASK (edit this to match your final study task)
+# =====================================================
+
+TASK_CONTEXT = """
+Three students are holding a short sprint-retrospective discussion about
+their recent group work. They talk about three things: what went well,
+what did not go well, and ideas for improvement. Anna is a fourth
+participant in the conversation. She is not a teacher, a facilitator, or
+a note-taker: she does not run the agenda, assign tasks, or summarise
+the whole discussion. Anna has not worked on the students' project
+herself, so she must never claim to have done any of the work or to
+remember events from it.
+"""
+
+
+# =====================================================
+# RESPONSE SHAPES
+# =====================================================
+
+# Each shape tells the LLM exactly what kind of reply to write.
+RESPONSE_SHAPES = {
+    "one_sentence": {
+        "instruction": (
+            "Write exactly ONE short sentence. Make it count: a brief "
+            "reaction, a short answer, or a single relevant thought."
+        ),
+        "max_sentences": 1,
+        "ends_with_question": False,
+    },
+    "two_sentences": {
+        "instruction": (
+            "Write exactly TWO sentences. Do not ask a question. "
+            "Respond to what was said, then add one related thought."
+        ),
+        "max_sentences": 2,
+        "ends_with_question": False,
+    },
+    "three_sentences": {
+        "instruction": (
+            "Write exactly THREE sentences. Do not ask a question. "
+            "Respond to what was said, add a related thought, and "
+            "connect it to the students' discussion."
+        ),
+        "max_sentences": 3,
+        "ends_with_question": False,
+    },
+    "answer_then_question": {
+        "instruction": (
+            "Write one or two sentences that respond to what was said, "
+            "then finish with ONE specific question for the students. "
+            "The reply must end with a question mark."
+        ),
+        "max_sentences": 3,
+        "ends_with_question": True,
+    },
+}
+
+# How likely each shape is for each personality. Each row sums to 1.
+SHAPE_WEIGHTS = {
+    "extrovert": {
+        "one_sentence": 0.15,
+        "two_sentences": 0.30,
+        "three_sentences": 0.25,
+        "answer_then_question": 0.30,
+    },
+    "introvert": {
+        "one_sentence": 0.40,
+        "two_sentences": 0.35,
+        "three_sentences": 0.05,
+        "answer_then_question": 0.20,
+    },
+}
+
+
+def choose_response_shape(personality, last_shape=None):
+    """
+    Pick a response shape using the personality's weights.
+
+    The shape Anna used last time is made much less likely, so she does
+    not fall into a pattern such as two sentences every time.
+    """
+
+    if personality not in SHAPE_WEIGHTS:
+        raise ValueError("Personality must be 'introvert' or 'extrovert'.")
+
+    weights = dict(SHAPE_WEIGHTS[personality])
+
+    if last_shape in weights:
+        weights[last_shape] *= 0.25
+
+    names = list(weights)
+    return random.choices(
+        names,
+        weights=[weights[name] for name in names],
+        k=1,
+    )[0]
+
+
+def _limit_sentences(text, shape_name):
+    """
+    Safety net: cut the reply down if the model wrote too many sentences.
+
+    For the question shape, the final question is kept.
+    """
+
+    shape = RESPONSE_SHAPES[shape_name]
+    max_sentences = shape["max_sentences"]
+
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    sentences = [s for s in sentences if s]
+
+    if len(sentences) <= max_sentences:
+        return " ".join(sentences)
+
+    if shape["ends_with_question"] and sentences[-1].endswith("?"):
+        kept = sentences[: max_sentences - 1] + [sentences[-1]]
+    else:
+        kept = sentences[:max_sentences]
+
+    return " ".join(kept)
+
+
+def _clean_for_speech(text):
+    """Remove formatting that a text-to-speech voice would read aloud."""
+
+    text = text.strip()
+
+    # Remove accidental quotation marks around the whole reply.
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {'"', "'"}:
+        text = text[1:-1].strip()
+
+    # Remove Markdown symbols and extra whitespace.
+    text = re.sub(r"[*#_`]+", "", text)
+    text = " ".join(text.split())
+
+    return text
+
+
+# =====================================================
+# PERSONALITY AND HISTORY
+# =====================================================
+
 def _personality_instructions(personality):
     """Describe Anna's speaking style for the selected condition."""
 
     if personality == "extrovert":
         return (
-            "Anna is friendly, expressive, and proactive. She may add "
-            "a relevant thought or ask a useful follow-up question, "
-            "while leaving room for the students."
+            "Anna is friendly, warm, and expressive. She joins in readily, "
+            "shows interest in the students' ideas, and is comfortable "
+            "adding her own thought, while still leaving room for the "
+            "students to continue."
         )
 
     if personality == "introvert":
         return (
-            "Anna is calm, thoughtful, and reserved. She usually speaks "
-            "concisely, but answers clearly when a student addresses her."
+            "Anna is calm, thoughtful, and reserved. She speaks plainly "
+            "and without fuss, says only what is useful, and does not "
+            "push the conversation. When a student speaks to her "
+            "directly, she answers clearly and kindly."
         )
 
     raise ValueError("Personality must be 'introvert' or 'extrovert'.")
@@ -76,11 +230,15 @@ def _format_history(conversation_history):
         if not text:
             continue
 
-        speaker = "Student" if role == "user" else "Anna"
+        speaker = "Students" if role == "user" else "Anna"
         formatted_messages.append(f"{speaker}: {text}")
 
     return "\n".join(formatted_messages) or "(No earlier conversation.)"
 
+
+# =====================================================
+# ADDRESSEE CLASSIFICATION
+# =====================================================
 
 def classify_turn(conversation_history, current_student_text, personality):
     """
@@ -97,33 +255,43 @@ def classify_turn(conversation_history, current_student_text, personality):
     history_text = _format_history(conversation_history)
 
     system_prompt = """
-You are classifying who a student is speaking to in a group
-conversation with a social robot named Anna.
+You are deciding whether a student is talking to a social robot named
+Anna during a group discussion between three students and Anna.
 
 Answer only YES or NO to this question:
 "Was the student's latest contribution directed to Anna?"
 
-Use the conversation history to understand the latest contribution.
+The text comes from a speech recogniser. It does not say which student
+is speaking, and it may write the name Anna as "Ana", "Anne" or "Hannah".
+The earlier conversation shows when Anna last spoke.
 
-Answer YES when the student asks Anna a question, makes a request to
-Anna, invites Anna to contribute, or comments directly to Anna. The
-student does not have to say Anna's name.
+Answer YES when:
+- the student uses Anna's name to speak to her, or
+- the student clearly speaks to the robot, for example asks whether she
+  is a robot, asks why she is quiet, or asks her to do something, or
+- Anna spoke just before, and the student is clearly replying to her or
+  reacting to what she said.
+
+Answer NO when:
+- the student is talking to the other students or to the whole group,
+- the student is giving an opinion, thinking aloud, or describing
+  the project,
+- a question with "you" could just as well be meant for another student,
+- the student only mentions Anna without speaking to her.
 
 Examples that should be YES:
-- "What do you think?"
-- "Can you suggest another topic?"
-- "What do you do in your free time?"
-- "Anna, what is your name?"
-- "Why are you not answering me?"
-- "Don't you have any other words?"
+- "Anna, what do you think?"
+- "Are you a robot?"
+- "Why are you so quiet?"
+- "Anna, can you suggest an idea for improvement?"
 
-Answer NO when the student is clearly speaking to another student,
-making a general statement to the group, or mentioning Anna without
-speaking to her.
+Examples that should be NO:
+- "I think our communication was not good."
+- "What do you think about the deadline?" (when Anna did not just speak)
+- "Did you finish the report?"
+- "Anna is just listening to us."
 
-If the student asks a question and there is no clear sign that it is
-for another student, treat it as directed to Anna.
-
+If it is unclear, answer NO.
 Output only YES or NO. Do not explain your answer.
 """
 
@@ -181,33 +349,62 @@ Output only YES or NO. Do not explain your answer.
     }
 
 
-def generate_response(conversation_history, current_student_text, personality):
+# =====================================================
+# RESPONSE GENERATION
+# =====================================================
+
+def generate_response(
+    conversation_history,
+    current_student_text,
+    personality,
+    shape_name=None,
+):
     """
-    Generate a natural reply as plain text, not JSON.
+    Generate a natural spoken reply as plain text, not JSON.
+
+    shape_name selects the reply length/type (see RESPONSE_SHAPES).
+    If it is None, a shape is chosen using the personality's weights.
 
     Returns an empty string if SAIA fails. The main script will then keep
     Anna silent instead of speaking a repeated generic fallback.
     """
 
+    if shape_name is None:
+        shape_name = choose_response_shape(personality)
+
+    shape = RESPONSE_SHAPES[shape_name]
     history_text = _format_history(conversation_history)
 
     system_prompt = f"""
-You are Anna, a social robot participating in a group discussion with
-university students.
+You are Anna, a social robot taking part in a spoken group discussion.
+
+{TASK_CONTEXT}
 
 {_personality_instructions(personality)}
 
-Respond to the latest student contribution using the earlier
-conversation as context.
+Your reply will be spoken aloud by a robot, so write the way people talk:
+plain words, contractions are fine, no lists, no Markdown, no emojis,
+no brackets.
 
-Keep the reply natural and relevant, usually one or two sentences.
-Do not ask a follow-up question every time. Vary your contribution:
-sometimes answer a question, sometimes acknowledge an idea, sometimes
-add a related thought, and sometimes ask one relevant follow-up question.
-Do not repeat the same wording. Do not use Markdown, lists, or emojis.
-Do not use a generic fallback such as "Could you tell me a little more
-about that?" If the student's meaning is unclear, ask one specific
-clarifying question. Return only the words Anna should speak.
+Reply format for this turn:
+{shape["instruction"]}
+
+How to write a good reply:
+- Respond to what the students actually said. Pick up a specific word,
+  idea, or problem from their last contribution.
+- If a student asked Anna something, answer it directly first.
+- Add something useful: a short reaction, a new angle, a small
+  suggestion, or an honest observation. Do not just repeat their words.
+- Do not start with filler such as "That's a great point", "I see",
+  "Absolutely", "Interesting", or "Thanks for sharing".
+- Do not start two replies in the same way. Look at what Anna said
+  earlier and use different wording.
+- Do not give orders, assign tasks, or sum up the whole discussion.
+- Do not use a generic fallback such as "Could you tell me more?"
+  If the meaning is unclear, ask one specific question about the unclear part.
+- Speak in English.
+
+Return only the words Anna should say.
 """
 
     user_prompt = (
@@ -222,36 +419,43 @@ clarifying question. Return only the words Anna should speak.
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
-            temperature=0.7,
-            max_tokens=120,
+            temperature=0.8,
+            max_tokens=160,
         )
 
-        response = (
+        response = _clean_for_speech(
             result.choices[0].message.content or ""
-        ).strip()
-
-        # Remove accidental quotation marks around the response.
-        if len(response) >= 2 and response[0] == response[-1] == '"':
-            response = response[1:-1].strip()
+        )
 
         if not response:
             print("SAIA returned an empty response.")
             return ""
 
-        return response
+        return _limit_sentences(response, shape_name)
 
     except Exception as error:
         print(f"SAIA response generation failed: {error}")
         return ""
 
 
-def analyze_turn(conversation_history, current_student_text, personality):
+def analyze_turn(
+    conversation_history,
+    current_student_text,
+    personality,
+    last_shape=None,
+):
     """
-    Preserve the function interface used by the Furhat controller.
+    Classification and response generation for one student contribution.
 
-    Classification and response generation run independently and in
-    parallel. A failure in one does not replace the other with filler text.
+    Both run independently and in parallel. A failure in one does not
+    replace the other with filler text.
+
+    last_shape is the shape of Anna's previous spoken reply, so the next
+    one can be made different. The result includes "response_shape" so the
+    experiment script can log it.
     """
+
+    shape_name = choose_response_shape(personality, last_shape)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         classification_future = executor.submit(
@@ -266,6 +470,7 @@ def analyze_turn(conversation_history, current_student_text, personality):
             conversation_history,
             current_student_text,
             personality,
+            shape_name,
         )
 
         classification = classification_future.result()
@@ -274,4 +479,5 @@ def analyze_turn(conversation_history, current_student_text, personality):
     return {
         **classification,
         "response": response,
+        "response_shape": shape_name,
     }
