@@ -1,23 +1,36 @@
-"""Generate Anna's response after the controller approves her turn."""
+"""
+SAIA addressee classification and response generation for Anna.
+
+These are separate jobs:
+1. Decide whether the student was speaking to Anna.
+2. Write a natural reply to the student's contribution.
+
+The classifier returns YES or NO instead of JSON. This avoids making
+Anna's spoken reply depend on the model returning perfectly formatted JSON.
+"""
 
 import os
-import random
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from dotenv import load_dotenv
 from openai import OpenAI
 
 
-# Read the SAIA key from furhat_folder/.env.
-ENV_PATH = Path(__file__).resolve().parent / ".env"
-load_dotenv(ENV_PATH)
+# Load the API key from furhat_folder/.env.
+env_path = Path(__file__).resolve().parent / ".env"
+load_dotenv(env_path)
 
 API_KEY = os.getenv("SAIA_API_KEY")
+
 if not API_KEY:
     raise ValueError(
-        "SAIA_API_KEY was not found. Check furhat_folder/.env."
+        "SAIA_API_KEY was not found. Check the .env file "
+        "inside furhat_folder."
     )
 
+
+# Connect to the SAIA OpenAI-compatible API.
 client = OpenAI(
     api_key=API_KEY,
     base_url="https://chat-ai.academiccloud.de/v1",
@@ -27,200 +40,238 @@ client = OpenAI(
 MODEL = "qwen3-30b-a3b-instruct-2507"
 
 
-def format_history(history):
-    """Format recent conversation messages for the language model."""
-
-    if not history:
-        return "(No earlier conversation.)"
-
-    lines = []
-    for message in history[-10:]:
-        content = str(message.get("content", "")).strip()
-        if not content:
-            continue
-
-        speaker = (
-            "Anna"
-            if message.get("role") == "assistant"
-            else "Student"
-        )
-        lines.append(f"{speaker}: {content}")
-
-    return "\n".join(lines) or "(No earlier conversation.)"
-
-
-def choose_response_style(personality, addressed_to_robot):
-    """
-    Choose the form of an already-approved contribution.
-
-    This function does not decide whether or when Anna speaks.
-    """
-
-    if personality == "introvert":
-        if addressed_to_robot:
-            styles = [
-                "direct_brief_answer",
-                "direct_two_sentence_answer",
-                "direct_answer_with_question",
-            ]
-            weights = [0.60, 0.25, 0.15]
-        else:
-            styles = [
-                "group_brief_reflection",
-                "group_connection",
-                "group_question",
-            ]
-            weights = [0.60, 0.25, 0.15]
-
-    elif personality == "extrovert":
-        if addressed_to_robot:
-            styles = [
-                "direct_brief_answer",
-                "direct_two_sentence_answer",
-                "direct_answer_with_question",
-            ]
-            weights = [0.30, 0.30, 0.40]
-        else:
-            styles = [
-                "group_brief_reflection",
-                "group_connection",
-                "group_question",
-            ]
-            weights = [0.25, 0.35, 0.40]
-
-    else:
-        raise ValueError(
-            "Personality must be 'introvert' or 'extrovert'."
-        )
-
-    return random.choices(styles, weights=weights, k=1)[0]
-
-
-def personality_instruction(personality):
-    """Describe the selected interaction condition."""
-
-    if personality == "introvert":
-        return (
-            "This session uses the introverted participation style. "
-            "Sound calm, warm, thoughtful, and reserved. Prefer concise "
-            "contributions. Ask follow-up questions less often and leave "
-            "space for students."
-        )
+def _personality_instructions(personality):
+    """Describe Anna's speaking style for the selected condition."""
 
     if personality == "extrovert":
         return (
-            "This session uses the extroverted participation style. "
-            "Sound warm, expressive, confident, and engaged. Connect "
-            "students' ideas and offer a brief opinion when relevant. "
-            "Ask relevant follow-up questions more often, but not every time."
+            "Anna is friendly, expressive, and proactive. She may add "
+            "a relevant thought or ask a useful follow-up question, "
+            "while leaving room for the students."
         )
 
-    raise ValueError(
-        "Personality must be 'introvert' or 'extrovert'."
-    )
+    if personality == "introvert":
+        return (
+            "Anna is calm, thoughtful, and reserved. She usually speaks "
+            "concisely, but answers clearly when a student addresses her."
+        )
+
+    raise ValueError("Personality must be 'introvert' or 'extrovert'.")
 
 
-def style_instruction(style):
-    """Turn the selected response format into a clear instruction."""
+def _format_history(conversation_history):
+    """Format recent conversation turns as readable context."""
 
-    instructions = {
-        "direct_brief_answer": (
-            "Answer the direct question or request in one concise sentence. "
-            "Do not add a follow-up question."
-        ),
-        "direct_two_sentence_answer": (
-            "Answer the direct question or request in no more than two "
-            "concise sentences. Do not add a follow-up question."
-        ),
-        "direct_answer_with_question": (
-            "First answer the actual question or request. Then ask at most "
-            "one short, relevant follow-up question."
-        ),
-        "group_brief_reflection": (
-            "Make one brief, relevant reflection to the group. Do not ask "
-            "a question."
-        ),
-        "group_connection": (
-            "Briefly connect ideas that students have actually mentioned. "
-            "Use no more than two concise sentences. Do not add a question."
-        ),
-        "group_question": (
-            "Make one brief, relevant contribution and ask the group at "
-            "most one specific question that helps their discussion continue."
-        ),
-    }
+    if not conversation_history:
+        return "(No earlier conversation.)"
 
-    return instructions.get(style, instructions["group_brief_reflection"])
+    # Keep only recent turns so requests do not grow without limit.
+    recent_messages = conversation_history[-12:]
+    formatted_messages = []
+
+    for message in recent_messages:
+        role = message.get("role", "unknown")
+        text = str(message.get("content", "")).strip()
+
+        if not text:
+            continue
+
+        speaker = "Student" if role == "user" else "Anna"
+        formatted_messages.append(f"{speaker}: {text}")
+
+    return "\n".join(formatted_messages) or "(No earlier conversation.)"
 
 
-def generate_response(
-    conversation_history,
-    current_student_text,
-    personality,
-    response_style,
-):
+def classify_turn(conversation_history, current_student_text, personality):
     """
-    Generate Anna's words for a turn already approved by the controller.
+    Decide whether the latest student contribution was directed to Anna.
 
-    This function never decides when Anna speaks.
+    Returns a dictionary with the classification, a short reason, and
+    a flag showing whether SAIA returned a usable YES or NO.
     """
 
-    current_student_text = (current_student_text or "").strip()
-    if not current_student_text:
-        return ""
+    # Personality affects whether Anna joins the discussion, not who
+    # the student was addressing.
+    del personality
 
-    prompt = f"""
-You are Anna, a social robot participating in a student group discussion
-about a Sprint Retrospective: what went well, what did not go well, and
-ideas for improvement.
+    history_text = _format_history(conversation_history)
 
-{personality_instruction(personality)}
+    system_prompt = """
+You are classifying who a student is speaking to in a group
+conversation with a social robot named Anna.
 
-The controller has already decided that you may speak.
-The selected response format is:
-{style_instruction(response_style)}
+Answer only YES or NO to this question:
+"Was the student's latest contribution directed to Anna?"
 
-Rules:
-- Respond to the latest contribution and the discussion context.
-- Do not invent events, student identities, or facts.
-- Do not introduce an unrelated topic.
-- Keep the response concise and follow the selected format.
-- Ask no more than one question, and only when the selected format calls
-  for one.
-- If asked about your personality, describe the participation style used
-  in this session. Do not claim to have a human personality.
-- Return only the words Anna should say.
+Use the conversation history to understand the latest contribution.
+
+Answer YES when the student asks Anna a question, makes a request to
+Anna, invites Anna to contribute, or comments directly to Anna. The
+student does not have to say Anna's name.
+
+Examples that should be YES:
+- "What do you think?"
+- "Can you suggest another topic?"
+- "What do you do in your free time?"
+- "Anna, what is your name?"
+- "Why are you not answering me?"
+- "Don't you have any other words?"
+
+Answer NO when the student is clearly speaking to another student,
+making a general statement to the group, or mentioning Anna without
+speaking to her.
+
+If the student asks a question and there is no clear sign that it is
+for another student, treat it as directed to Anna.
+
+Output only YES or NO. Do not explain your answer.
 """
 
-    user_message = (
-        f"Recent conversation:\n{format_history(conversation_history)}\n\n"
-        f"Latest completed contribution:\n{current_student_text}"
+    user_prompt = (
+        f"Earlier conversation:\n{history_text}\n\n"
+        f"Latest student contribution:\n{current_student_text}\n\n"
+        "Was this contribution directed to Anna? Answer only YES or NO."
     )
 
     try:
         result = client.chat.completions.create(
             model=MODEL,
             messages=[
-                {"role": "system", "content": prompt},
-                {"role": "user", "content": user_message},
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
             ],
-            temperature=0.3,
-            max_tokens=100,
+            temperature=0,
+            max_tokens=5,
+        )
+
+        raw_answer = (
+            result.choices[0].message.content or ""
+        ).strip()
+
+        first_word = raw_answer.upper().strip(" .!,:;")
+
+        if first_word.startswith("YES"):
+            return {
+                "addressed_to_robot": True,
+                "intent": "directed to Anna",
+                "reason": "SAIA classified the contribution as directed to Anna.",
+                "classification_ok": True,
+            }
+
+        if first_word.startswith("NO"):
+            return {
+                "addressed_to_robot": False,
+                "intent": "not directed to Anna",
+                "reason": "SAIA classified the contribution as not directed to Anna.",
+                "classification_ok": True,
+            }
+
+        print(f"SAIA returned an unusable addressee label: {raw_answer!r}")
+
+    except Exception as error:
+        print(f"SAIA addressee classification failed: {error}")
+
+    # If classification fails, let the personality controller make its
+    # normal participation decision rather than claiming Anna was addressed.
+    return {
+        "addressed_to_robot": False,
+        "intent": "uncertain",
+        "reason": "SAIA did not return a usable YES/NO classification.",
+        "classification_ok": False,
+    }
+
+
+def generate_response(conversation_history, current_student_text, personality):
+    """
+    Generate a natural reply as plain text, not JSON.
+
+    Returns an empty string if SAIA fails. The main script will then keep
+    Anna silent instead of speaking a repeated generic fallback.
+    """
+
+    history_text = _format_history(conversation_history)
+
+    system_prompt = f"""
+You are Anna, a social robot participating in a group discussion with
+university students.
+
+{_personality_instructions(personality)}
+
+Respond to the latest student contribution using the earlier
+conversation as context.
+
+Keep the reply natural and relevant, usually one or two sentences.
+Do not ask a follow-up question every time. Vary your contribution:
+sometimes answer a question, sometimes acknowledge an idea, sometimes
+add a related thought, and sometimes ask one relevant follow-up question.
+Do not repeat the same wording. Do not use Markdown, lists, or emojis.
+Do not use a generic fallback such as "Could you tell me a little more
+about that?" If the student's meaning is unclear, ask one specific
+clarifying question. Return only the words Anna should speak.
+"""
+
+    user_prompt = (
+        f"Earlier conversation:\n{history_text}\n\n"
+        f"Latest student contribution:\n{current_student_text}"
+    )
+
+    try:
+        result = client.chat.completions.create(
+            model=MODEL,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.7,
+            max_tokens=120,
         )
 
         response = (
             result.choices[0].message.content or ""
         ).strip()
 
-        if (
-            len(response) >= 2
-            and response[0] == response[-1]
-            and response[0] in {"\"", "'"}
-        ):
+        # Remove accidental quotation marks around the response.
+        if len(response) >= 2 and response[0] == response[-1] == '"':
             response = response[1:-1].strip()
+
+        if not response:
+            print("SAIA returned an empty response.")
+            return ""
 
         return response
 
     except Exception as error:
         print(f"SAIA response generation failed: {error}")
         return ""
+
+
+def analyze_turn(conversation_history, current_student_text, personality):
+    """
+    Preserve the function interface used by the Furhat controller.
+
+    Classification and response generation run independently and in
+    parallel. A failure in one does not replace the other with filler text.
+    """
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        classification_future = executor.submit(
+            classify_turn,
+            conversation_history,
+            current_student_text,
+            personality,
+        )
+
+        response_future = executor.submit(
+            generate_response,
+            conversation_history,
+            current_student_text,
+            personality,
+        )
+
+        classification = classification_future.result()
+        response = response_future.result()
+
+    return {
+        **classification,
+        "response": response,
+    }
