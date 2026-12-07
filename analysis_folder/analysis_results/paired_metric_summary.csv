@@ -1,0 +1,11 @@
+metric,paired_group_count,mean_paired_difference,median_paired_difference,interpretation
+robot_turn_share,0,,,no complete paired group data
+human_speaking_seconds,0,,,no complete paired group data
+robot_speaking_seconds,0,,,no complete paired group data
+robot_speaking_time_share,0,,,no complete paired group data
+mean_robot_response_latency_seconds,0,,,no complete paired group data
+verified_human_time_entropy,0,,,no complete paired group data
+verified_human_turn_entropy,0,,,no complete paired group data
+human_to_human_transitions,0,,,no complete paired group data
+human_to_robot_transitions,0,,,no complete paired group data
+robot_to_human_transitions,0,,,no complete paired group data

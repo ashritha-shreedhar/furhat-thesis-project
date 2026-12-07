@@ -32,8 +32,8 @@ import zmq
 
 
 # Furhat external camera and audio feed addresses.
-CAMERA_ENDPOINT = "tcp://192.168.1.6:3000"
-AUDIO_ENDPOINT = "tcp://192.168.1.6:3001"
+CAMERA_ENDPOINT = "tcp://192.168.1.4:3000"
+AUDIO_ENDPOINT = "tcp://192.168.1.4:3001"
 
 # The audio feed provides 16 kHz stereo PCM.
 SAMPLE_RATE = 16000

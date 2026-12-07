@@ -15,8 +15,8 @@ import numpy as np
 import zmq
 
 
-CAMERA_ENDPOINT = "tcp://192.168.1.6:3000"
-AUDIO_ENDPOINT = "tcp://192.168.1.6:3001"
+CAMERA_ENDPOINT = "tcp://192.168.1.4:3000"
+AUDIO_ENDPOINT = "tcp://192.168.1.4:3001"
 
 
 def parse_json_message(data):

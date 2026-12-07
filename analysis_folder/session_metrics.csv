@@ -1,0 +1,3 @@
+session_file,condition,total_turns,human_turns,robot_turns,robot_turn_share,human_speaking_seconds,robot_speaking_seconds,robot_speaking_time_share,identified_human_speakers,speaking_time_entropy,human_turns_with_candidate_id,candidate_id_coverage,mean_candidate_frame_share,human_to_human_transitions,human_to_robot_transitions,robot_to_human_transitions,robot_to_robot_transitions,mean_robot_response_latency_seconds,negative_logged_latency_count
+extrovert_session_20261122_205202_mediapipe_joined.csv,extrovert,26,17,9,0.34615384615384615,146.72,112.29,0.4335486411669092,0,,0,0.0,,7,9,9,0,2.09,0
+introvert_session_20261116_160248_mediapipe_joined.csv,introvert,25,19,6,0.24,256.59,63.02,0.19718790184563498,2,0.9034,19,1.0,0.8758,12,6,6,0,0.975,0

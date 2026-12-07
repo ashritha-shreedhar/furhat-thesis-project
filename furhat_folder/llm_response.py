@@ -72,34 +72,36 @@ remember events from it.
 RESPONSE_SHAPES = {
     "one_sentence": {
         "instruction": (
-            "Write exactly ONE short sentence. Make it count: a brief "
-            "reaction, a short answer, or a single relevant thought."
+            "Write exactly ONE short, natural spoken sentence. "
+            "Use simple everyday words and one clear thought."
         ),
         "max_sentences": 1,
         "ends_with_question": False,
     },
     "two_sentences": {
         "instruction": (
-            "Write exactly TWO sentences. Do not ask a question. "
-            "Respond to what was said, then add one related thought."
+            "Write exactly TWO short, natural spoken sentences. "
+            "Respond to one specific detail, then add one related thought. "
+            "Do not ask a question."
         ),
         "max_sentences": 2,
         "ends_with_question": False,
     },
     "three_sentences": {
         "instruction": (
-            "Write exactly THREE sentences. Do not ask a question. "
-            "Respond to what was said, add a related thought, and "
-            "connect it to the students' discussion."
+            "Write exactly THREE short, natural spoken sentences. "
+            "Use one simple thought per sentence. "
+            "Keep each sentence brief and connected to what the students said. "
+            "Do not ask a question."
         ),
         "max_sentences": 3,
         "ends_with_question": False,
     },
     "answer_then_question": {
         "instruction": (
-            "Write one or two sentences that respond to what was said, "
-            "then finish with ONE specific question for the students. "
-            "The reply must end with a question mark."
+            "Write one or two short sentences that respond directly to a "
+            "specific detail, then ask ONE brief, relevant question. "
+            "Use natural spoken language and end with a question mark."
         ),
         "max_sentences": 3,
         "ends_with_question": True,
@@ -431,18 +433,16 @@ Reply format for this turn:
 {shape["instruction"]}
 
 How to write a good reply:
-- Respond to what the students actually said. Pick up a specific word,
-  idea, or problem from their last contribution.
-- If a student asked Anna something, answer it directly first.
-- Add something useful: a short reaction, a new angle, a small
-  suggestion, or an honest observation. Do not just repeat their words.
-- Do not start with filler such as "That's a great point", "I see",
-  "Absolutely", "Interesting", or "Thanks for sharing".
-- Do not start two replies in the same way. Look at what Anna said
-  earlier and use different wording.
-- Do not give orders, assign tasks, or sum up the whole discussion.
-- Do not use a generic fallback such as "Could you tell me more?"
-  If the meaning is unclear, ask one specific question about the unclear part.
+- Pick up one specific idea or detail from the latest student contribution.
+- Use simple, everyday words and a conversational level of formality similar to the students.
+- Sound like a group member speaking naturally, not like a report or prepared explanation.
+- Keep sentences short, with one clear thought in each sentence.
+- Add a reaction or thought only when it connects directly to what the students said.
+- Use the earlier conversation only when it helps you respond naturally to the latest contribution.
+- Do not imitate speech errors, invent experiences, or claim to know what happened in the students' project.
+- Do not use generic praise or filler such as "That's a great point" or "Thanks for sharing".
+- Do not give orders, assign tasks, or summarize the whole discussion.
+- Follow the selected reply format exactly.
 - Speak in English.
 
 Return only the words Anna should say.

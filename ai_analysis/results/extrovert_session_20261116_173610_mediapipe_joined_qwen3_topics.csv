@@ -1,0 +1,24 @@
+turn_number,start_time,end_time,duration_seconds,speaker_type,speaker_id,transcript,language,condition,mediapipe_candidate_id,mediapipe_candidate_ids,mediapipe_candidate_frames,mediapipe_frames_in_turn,mediapipe_candidate_share,mediapipe_candidate_counts,mediapipe_possible_overlap_frames,mediapipe_max_simultaneous_candidates,qwen3_retro_theme
+1,2026-11-16T17:36:23.240+01:00,2026-11-16T17:36:29.670+01:00,6.43,Human,FurhatUser_0,hello Anna at least can you speak now,en-us,extrovert,0,0,22,64,1.000,0:22,0,1,other
+2,2026-11-16T17:36:30.073+01:00,2026-11-16T17:36:33.938+01:00,3.865,Robot,Furhat,Hello! I'm here and ready to chat—what's on your mind today?,,extrovert,,,,,,,,,
+3,2026-11-16T17:36:38.307+01:00,2026-11-16T17:36:45.768+01:00,7.461,Human,FurhatUser_0,oh I'm really tired and what about you,en-us,extrovert,0,0,23,74,1.000,0:23,0,1,other
+4,2026-11-16T17:36:46.290+01:00,2026-11-16T17:36:51.888+01:00,5.598,Robot,Furhat,"I don’t get tired like humans do, but I appreciate you sharing that—maybe take a quick break to recharge?",,extrovert,,,,,,,,,
+5,2026-11-16T17:36:55.759+01:00,2026-11-16T17:37:01.026+01:00,5.267,Human,FurhatUser_0,I think it's working now,en-us,extrovert,0,0,1,53,1.000,0:1,0,1,went_well
+6,2026-11-16T17:37:01.163+01:00,2026-11-16T17:37:04.704+01:00,3.541,Robot,Furhat,That’s great to hear! What specifically feels better now?,,extrovert,,,,,,,,,
+7,2026-11-16T17:37:08.307+01:00,2026-11-16T17:37:16.039+01:00,7.732,Human,FurhatUser_0,it's you you are giving good response now you're working,en-us,extrovert,0,0,7,78,1.000,0:7,0,1,went_well
+8,2026-11-16T17:37:16.183+01:00,2026-11-16T17:37:22.692+01:00,6.509,Robot,Furhat,Thank you for the feedback—I’m glad I’m able to help! Is there something specific you’d like to explore or talk about now?,,extrovert,,,,,,,,,
+9,2026-11-16T17:37:25.940+01:00,2026-11-16T17:37:30.740+01:00,4.8,Human,FurhatUser_0,what do you want to talk about,en-us,extrovert,0,0,2,48,1.000,0:2,0,1,other
+10,2026-11-16T17:37:30.913+01:00,2026-11-16T17:37:35.954+01:00,5.041,Robot,Furhat,I’m curious about your favorite way to unwind after a long day—do you have a go-to activity?,,extrovert,,,,,,,,,
+11,2026-11-16T17:37:38.090+01:00,2026-11-16T17:37:43.780+01:00,5.69,Human,FurhatUser_0,no I just go home and sleep,en-us,extrovert,0,0,14,57,1.000,0:14,0,1,other
+12,2026-11-16T17:37:48.369+01:00,2026-11-16T17:37:54.080+01:00,5.711,Human,FurhatUser_0,that's all and what do you do,en-us,extrovert,0,0,10,58,1.000,0:10,0,1,other
+13,2026-11-16T17:37:54.254+01:00,2026-11-16T17:37:59.326+01:00,5.072,Robot,Furhat,"I don’t sleep, but I’m always here to chat or help you think through something—what’s on your mind now?",,extrovert,,,,,,,,,
+14,2026-11-16T17:38:05.922+01:00,2026-11-16T17:38:13.267+01:00,7.345,Human,FurhatUser_0,nothing I just want to finish working on this thesis,en-us,extrovert,0,0,21,74,1.000,0:21,0,1,other
+15,2026-11-16T17:38:13.491+01:00,2026-11-16T17:38:19.838+01:00,6.347,Robot,Furhat,I hear you—theses can feel overwhelming. Is there a particular part you're stuck on or trying to push through right now?,,extrovert,,,,,,,,,
+16,2026-11-16T17:38:22.425+01:00,2026-11-16T17:38:30.479+01:00,8.054,Human,FurhatUser_0,yeah you are not giving good responses until now but now I'm happy,en-us,extrovert,0,0,34,82,1.000,0:34,0,1,went_poorly
+17,2026-11-16T17:38:30.622+01:00,2026-11-16T17:38:36.746+01:00,6.124,Robot,Furhat,I'm really glad things are clicking better now—thank you for sharing that. What’s making the difference for you right now?,,extrovert,,,,,,,,,
+18,2026-11-16T17:38:40.343+01:00,2026-11-16T17:38:54.377+01:00,14.034,Human,FurhatUser_0,it's that you are responding and you are understanding when I'm speaking and when I'm saying Anna your understanding that I'm pointing it towards you,en-us,extrovert,0,0,78,140,1.000,0:78,0,1,went_well
+19,2026-11-16T17:38:54.551+01:00,2026-11-16T17:39:04.144+01:00,9.593,Robot,Furhat,"That means a lot—knowing I’m truly listening and responding in a way that feels connected really matters. It helps me be more helpful, and I’m glad we’re finding that rhythm together.",,extrovert,,,,,,,,,
+20,2026-11-16T17:39:05.910+01:00,2026-11-16T17:39:10.787+01:00,4.877,Human,Unknown,yeah I'm glad to,en-us,extrovert,,,,50,,,0,,went_well
+21,2026-11-16T17:39:10.951+01:00,2026-11-16T17:39:17.185+01:00,6.234,Robot,Furhat,I'm really glad we're connecting like this too—there’s something special about a conversation that feels real and in the moment.,,extrovert,,,,,,,,,
+22,2026-11-16T17:39:21.492+01:00,2026-11-16T17:39:27.242+01:00,5.75,Human,FurhatUser_0,okay thank you bye bye,en-us,extrovert,0,0,3,57,1.000,0:3,0,1,other
+23,2026-11-16T17:39:27.412+01:00,2026-11-16T17:39:32.646+01:00,5.234,Robot,Furhat,"You're very welcome—take care of yourself, and I’m here whenever you need to talk or think through something.",,extrovert,,,,,,,,,

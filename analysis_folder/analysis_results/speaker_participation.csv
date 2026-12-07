@@ -1,0 +1,9 @@
+session_file,condition,speaker_id,identity_source,turn_count,speaking_seconds,share_of_all_turns,share_of_speaking_time
+extrovert_session_20261116_173610_mediapipe_joined.csv,extrovert,Furhat,robot,11,63.158,0.4782608695652174,0.431675426665482
+extrovert_session_20261116_173610_mediapipe_joined.csv,extrovert,FurhatUser_0,MediaPipe candidate,11,78.274,0.4782608695652174,0.534991012172867
+extrovert_session_20261116_173610_mediapipe_joined.csv,extrovert,Unknown,unknown,1,4.877,0.043478260869565216,0.033333561161651024
+extrovert_session_20261122_205202_mediapipe_joined.csv,extrovert,Furhat,robot,9,112.293,0.34615384615384615,0.4335486411669093
+extrovert_session_20261122_205202_mediapipe_joined.csv,extrovert,Unknown,unknown,17,146.716,0.6538461538461539,0.5664513588330906
+introvert_session_20261116_160248_mediapipe_joined.csv,introvert,Furhat,robot,6,63.025,0.24,0.19718790184563495
+introvert_session_20261116_160248_mediapipe_joined.csv,introvert,FurhatUser_0,MediaPipe candidate,6,81.882,0.24,0.2561862717798378
+introvert_session_20261116_160248_mediapipe_joined.csv,introvert,FurhatUser_1,MediaPipe candidate,13,174.712,0.52,0.5466258263745271

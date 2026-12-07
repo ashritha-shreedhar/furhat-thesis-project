@@ -23,6 +23,7 @@ of repeating a generic fallback sentence.
 import asyncio
 import csv
 import difflib
+import os
 import sys
 import time
 
@@ -53,10 +54,11 @@ from controller import TurnTakingController
 # =====================================================
 
 # Choose "introvert" or "extrovert".
-PERSONA = "extrovert"
+PERSONA = "introvert"
 
-# Use the physical robot's IP address, or "localhost" for the SDK.
-FURHAT_HOST = "localhost"
+# VS Code launch profiles can select the physical robot or the local SDK.
+# If no host is supplied, keep the existing local-SDK default.
+FURHAT_HOST = os.getenv("FURHAT_HOST", "localhost")
 
 # Silence Furhat waits for before treating speech as finished.
 # 4.5 s made Anna answer far too late for a natural conversation.
@@ -835,6 +837,25 @@ async def main():
     carried_over = None
 
     try:
+        # Anna introduces herself and the discussion before listening.
+        introduction = (
+            "Hi, I'm Anna. I'll be joining you for today's sprint "
+            "retrospective. We'll talk about what went well, what didn't "
+            "go well, and what we could improve for the next sprint. "
+            "Please share your thoughts with one another, and I'll join "
+            "the conversation too."
+        )
+
+        print("\nPlaying Anna's introduction...")
+        await robot_speak(introduction)
+
+        conversation_history.append(
+            {
+                "role": "assistant",
+                "content": introduction,
+            }
+        )
+
         await start_listening()
 
         while True:

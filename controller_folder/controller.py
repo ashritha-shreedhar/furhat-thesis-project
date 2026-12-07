@@ -78,7 +78,7 @@ class TurnTakingController:
 
         elif persona == "introvert":
 
-            self.required_human_turns = 2
+            self.required_human_turns = 3
 
             self.base_speaking_chance = 0.35
 

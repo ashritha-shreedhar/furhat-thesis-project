@@ -1,0 +1,16 @@
+session_file,condition,transition,count,identity_basis
+extrovert_session_20261116_173610_mediapipe_joined.csv,extrovert,Furhat -> FurhatUser_0,9,verified where manually labelled; otherwise candidate IDs
+extrovert_session_20261116_173610_mediapipe_joined.csv,extrovert,Furhat -> Unknown,1,verified where manually labelled; otherwise candidate IDs
+extrovert_session_20261116_173610_mediapipe_joined.csv,extrovert,FurhatUser_0 -> Furhat,10,verified where manually labelled; otherwise candidate IDs
+extrovert_session_20261116_173610_mediapipe_joined.csv,extrovert,FurhatUser_0 -> FurhatUser_0,1,verified where manually labelled; otherwise candidate IDs
+extrovert_session_20261116_173610_mediapipe_joined.csv,extrovert,Unknown -> Furhat,1,verified where manually labelled; otherwise candidate IDs
+extrovert_session_20261122_205202_mediapipe_joined.csv,extrovert,Furhat -> Unknown,9,verified where manually labelled; otherwise candidate IDs
+extrovert_session_20261122_205202_mediapipe_joined.csv,extrovert,Unknown -> Furhat,9,verified where manually labelled; otherwise candidate IDs
+extrovert_session_20261122_205202_mediapipe_joined.csv,extrovert,Unknown -> Unknown,7,verified where manually labelled; otherwise candidate IDs
+introvert_session_20261116_160248_mediapipe_joined.csv,introvert,Furhat -> FurhatUser_0,1,verified where manually labelled; otherwise candidate IDs
+introvert_session_20261116_160248_mediapipe_joined.csv,introvert,Furhat -> FurhatUser_1,5,verified where manually labelled; otherwise candidate IDs
+introvert_session_20261116_160248_mediapipe_joined.csv,introvert,FurhatUser_0 -> Furhat,2,verified where manually labelled; otherwise candidate IDs
+introvert_session_20261116_160248_mediapipe_joined.csv,introvert,FurhatUser_0 -> FurhatUser_0,3,verified where manually labelled; otherwise candidate IDs
+introvert_session_20261116_160248_mediapipe_joined.csv,introvert,FurhatUser_1 -> Furhat,4,verified where manually labelled; otherwise candidate IDs
+introvert_session_20261116_160248_mediapipe_joined.csv,introvert,FurhatUser_1 -> FurhatUser_0,1,verified where manually labelled; otherwise candidate IDs
+introvert_session_20261116_160248_mediapipe_joined.csv,introvert,FurhatUser_1 -> FurhatUser_1,8,verified where manually labelled; otherwise candidate IDs
