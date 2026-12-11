@@ -54,7 +54,7 @@ from controller import TurnTakingController
 # =====================================================
 
 # Choose "introvert" or "extrovert".
-PERSONA = "introvert"
+PERSONA = "extrovert"
 
 # VS Code launch profiles can select the physical robot or the local SDK.
 # If no host is supplied, keep the existing local-SDK default.

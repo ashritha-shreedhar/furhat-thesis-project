@@ -16,7 +16,7 @@ Two interaction conditions are implemented:
 
 2. INTROVERT
    - More reserved
-   - Waits for at least two human turns
+   - Waits for at least three human turns
    - Lower initial speaking probability
    - Longer cooldown
 

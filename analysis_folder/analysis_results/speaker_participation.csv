@@ -4,6 +4,11 @@ extrovert_session_20261116_173610_mediapipe_joined.csv,extrovert,FurhatUser_0,Me
 extrovert_session_20261116_173610_mediapipe_joined.csv,extrovert,Unknown,unknown,1,4.877,0.043478260869565216,0.033333561161651024
 extrovert_session_20261122_205202_mediapipe_joined.csv,extrovert,Furhat,robot,9,112.293,0.34615384615384615,0.4335486411669093
 extrovert_session_20261122_205202_mediapipe_joined.csv,extrovert,Unknown,unknown,17,146.716,0.6538461538461539,0.5664513588330906
+extrovert_session_20261203_165955_mediapipe_joined.csv,extrovert,Furhat,robot,47,571.655,0.38524590163934425,0.4547747148583898
+extrovert_session_20261203_165955_mediapipe_joined.csv,extrovert,FurhatUser_0,MediaPipe candidate,27,271.787,0.22131147540983606,0.21621757078520645
+extrovert_session_20261203_165955_mediapipe_joined.csv,extrovert,FurhatUser_1,MediaPipe candidate,16,139.175,0.13114754098360656,0.11071935160265613
+extrovert_session_20261203_165955_mediapipe_joined.csv,extrovert,FurhatUser_2,MediaPipe candidate,29,262.916,0.23770491803278687,0.20916033084939065
+extrovert_session_20261203_165955_mediapipe_joined.csv,extrovert,Unknown,unknown,3,11.474,0.02459016393442623,0.009128031904356937
 introvert_session_20261116_160248_mediapipe_joined.csv,introvert,Furhat,robot,6,63.025,0.24,0.19718790184563495
 introvert_session_20261116_160248_mediapipe_joined.csv,introvert,FurhatUser_0,MediaPipe candidate,6,81.882,0.24,0.2561862717798378
 introvert_session_20261116_160248_mediapipe_joined.csv,introvert,FurhatUser_1,MediaPipe candidate,13,174.712,0.52,0.5466258263745271
